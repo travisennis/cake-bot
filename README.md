@@ -104,18 +104,16 @@ launchctl kickstart -k "gui/$(id -u)/com.travisennis.cake-telegram"
 
 For Linux, use the same executable with a user systemd service and absolute config/token paths. The default configuration directory comes from Go's `os.UserConfigDir` (`$XDG_CONFIG_HOME` or `~/.config` on Linux); explicit paths work on both systems.
 
-## Interaction channel (pilot)
+## Project-specific interaction behavior
 
-Every new or resumed cake process receives `CAKE_INTERACTION_CHANNEL=telegram`,
-replacing any inherited value. Project hooks can use this marker to add remote
-interaction guidance without replacing cake's system prompt. The marker alone
-does not instruct the model or block tools. A `UserPromptSubmit` hook can return
-`additional_context` on every turn; absent such a hook, behavior is unchanged.
+Every new or resumed cake process receives `CAKE_INTERACTION_CHANNEL=telegram`.
+A project can use a `UserPromptSubmit` hook to add concise-response and remote
+workflow instructions while preserving its normal local CLI behavior.
 
-The initial pilot is in Trav's `book-agent` project: concise replies, URLs in
-chat, and no host-desktop browser handoffs. Broader guidance will follow after
-hands-on Telegram use validates the pilot. Restart a running bridge after
-upgrading the executable; project hook edits take effect on the next cake turn.
+The [project interaction guide](docs/project-interaction-context.md) includes
+[copyable hook examples](examples/interaction-context/), setup and verification
+steps, and lessons from the successful `book-agent` trial. Each project opts in;
+the marker alone does not instruct the model or restrict tools.
 
 ## Recovery and delivery guarantees
 

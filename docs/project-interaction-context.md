@@ -1,0 +1,179 @@
+# Adapt a project for Telegram
+
+A project can behave differently when cake is driven through Telegram while
+keeping its normal local CLI workflows. This approach was exercised in
+`book-agent` and confirmed working by Trav during hands-on Telegram use.
+It is opt-in: adding a project to the bridge configuration does not install
+instructions in that project.
+
+## How it works
+
+1. cake-telegram sets `CAKE_INTERACTION_CHANNEL=telegram` in every cake child,
+   including resumed conversations. It replaces any inherited channel value.
+2. A project `UserPromptSubmit` hook checks that marker and returns JSON with
+   `additional_context`.
+3. Cake adds that text as developer context before sending the prompt to the
+   model. The project's existing system prompt, AGENTS.md, tools, skills, model
+   configuration, and sandbox settings remain in place.
+
+The environment marker is a bridge convention, not a built-in cake flag or an
+instruction visible to the model by itself. The hook supplies the instructions.
+Without the marker, the example hook emits nothing. Use `UserPromptSubmit`,
+rather than only session creation, so instruction edits apply to the next turn
+of an existing conversation.
+
+## Install in a project
+
+Requires Python 3 available on the bridge process's PATH. The bridge must include
+the channel-marker change (commit `63181f1` or later); restart an older running
+bridge after installing the updated executable.
+
+From the target project's root, copy these example files, replacing
+`/path/to/cake-telegram` with the location of this repository:
+
+```sh
+mkdir -p .cake/hooks
+cp /path/to/cake-telegram/examples/interaction-context/interaction_context.py .cake/hooks/
+cp /path/to/cake-telegram/examples/interaction-context/telegram.md .cake/hooks/
+```
+
+The Python command invokes the hook directly, so it does not need executable
+permissions. The Markdown instructions are resolved beside the hook script.
+
+If the project has no `.cake/hooks.json`, copy the example:
+
+```sh
+cp /path/to/cake-telegram/examples/interaction-context/hooks.json .cake/hooks.json
+```
+
+**If a hook file already exists, merge the `UserPromptSubmit` entry into its
+`hooks` object. Do not overwrite existing events or commands.** If that event
+already exists, append the example entry to its array. Register the command
+once; global and project hook files are additive.
+
+The full example registration is:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .cake/hooks/interaction_context.py",
+            "timeout": 5,
+            "fail_closed": true
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`fail_closed` stops the request if the hook fails, instead of silently running
+without the intended context. Hook commands are trusted host-side executables,
+not model-sandboxed tools; keep this hook limited to reading its instructions
+and emitting JSON.
+
+## Adapt the project instructions
+
+Edit `.cake/hooks/telegram.md` for the project's actual workflows. The example
+covers concise responses, public URLs, no desktop GUI handoffs, honest treatment
+of local files, and text-only delivery. These are behavior preferences, not a
+technical prohibition on opening a browser.
+
+Add an explicit exception to the project's `AGENTS.md` so existing workflow
+guides that say “open the browser” do not conflict:
+
+```markdown
+## Interaction channel
+
+When the current invocation's hook context identifies Telegram, the user is
+remote. Follow that context instead of desktop/browser handoffs in this file
+or routed guides: return URLs in chat, keep replies concise, and do not open
+the host GUI. A generated local page is not automatically accessible remotely.
+Preserve all existing verification, authorization, and data-handling rules.
+Ordinary local CLI invocations retain the desktop workflows.
+```
+
+In `book-agent`, this means returning Goodreads/StoryGraph links, using an
+existing `--print` option for download URLs, and using existing `--no-open`
+options when local page generation is requested. Another project should name
+its own supported commands and alternatives, rather than copy book-specific
+flags or invent them.
+
+Avoid replacing the system prompt just to add channel behavior. A custom system
+prompt replaces cake's built-in prompt and is saved at session creation; its
+later edits do not update resumed sessions. Hook context is additive and read
+on each invocation. If moving existing Telegram advice out of a system prompt,
+preserve the project's unrelated role instructions. Old sessions retain their
+original system prompt, but receive the current hook context on the next turn.
+If old instructions still conflict, `/new` creates a fresh session.
+
+## Verify without model calls
+
+From the target project root, run:
+
+```sh
+printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"test"}' |
+  env CAKE_INTERACTION_CHANNEL=telegram python3 .cake/hooks/interaction_context.py
+```
+
+Expect exactly one JSON object containing `additional_context` and your remote
+instructions. Repeat with a different session ID to represent a resumed turn;
+the instructions should still be emitted. These direct checks test the hook,
+not cake's complete invocation path.
+
+Check the local path:
+
+```sh
+printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"test"}' |
+  env -u CAKE_INTERACTION_CHANNEL python3 .cake/hooks/interaction_context.py
+```
+
+Expect no stdout and exit status zero. Unknown channels should also emit
+nothing. Invalid input, missing instructions, and empty instructions should
+fail rather than silently omit Telegram context.
+
+## Try it from Telegram
+
+Ensure the project is in the bridge's `projects` map, restarting the bridge if
+you changed that configuration. Then select `/project your-alias` while idle.
+No `/new` is needed just to activate this hook, and changing the hook or its
+Markdown does not require restarting the bridge: the next cake invocation
+reads them.
+
+Try a task that normally opens a browser. Check that the reply contains the
+useful URL and no desktop application launches. Follow up using “the same
+item” to check conversation continuity. Ask about a local page to check that
+it is not presented as a phone-accessible link. Also confirm that necessary
+errors or caveats are not lost in the shorter replies.
+
+These are real tasks and consume the configured model's normal quota. Do not
+include a model/profile/reasoning override merely to test the channel. Keep
+initial tasks small and read-only. Local CLI verification should have the
+marker unset; avoid placing it in your global shell configuration.
+
+The book-agent pilot returned browser links, preserved context on follow-ups,
+and explained local-page limitations. Its first answers were wordier than
+needed. Adding “lead with the URL; omit unnecessary browser explanations and
+follow-up offers” reduced the next resumed answer to a label and link. Tune
+against actual replies rather than assuming a word limit alone is sufficient.
+
+## Disable or troubleshoot
+
+- Remove only this hook registration to disable the behavior, leaving other
+  hooks intact. Remove the matching AGENTS.md exception when retiring it.
+- If remote behavior is absent, verify the updated bridge is running, the
+  selected project's working directory is correct, and the direct hook command
+  succeeds. The environment variable alone does not change model behavior.
+- If startup fails, check Python availability, the hook path, valid JSON, and
+  the presence of the sibling `telegram.md`. Keep stdout exclusively for the
+  JSON response; diagnostics belong on stderr.
+- A current turn is unaffected by files edited after it started. Test on the
+  next message. Hook edits should not require clearing conversation history.
+- This hook does not add file delivery, remote hosting, new approval flows, or
+  enforced GUI restrictions. Those would be separate features.
