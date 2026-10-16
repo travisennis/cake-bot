@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/travisennis/cake-telegram/internal/bridge"
+	"github.com/travisennis/cake-telegram/internal/config"
+	"github.com/travisennis/cake-telegram/internal/runner"
+	"github.com/travisennis/cake-telegram/internal/state"
+	"github.com/travisennis/cake-telegram/internal/telegram"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Print(err)
+		os.Exit(1)
+	}
+}
+func run() error {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	path := flag.String("config", filepath.Join(configDir, "cake-telegram", "config.json"), "configuration JSON path")
+	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
+	tokenFile := flag.String("token-file", "", "read bot token from a private file instead of environment")
+	discover := flag.Bool("discover-owner", false, "show sender IDs from private messages to your bot; does not run cake")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		return errors.New("unexpected arguments; use -help")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	if *tokenFile != "" && !*check {
+		f, err := os.Open(*tokenFile)
+		if err != nil {
+			return errors.New("cannot open bot token file")
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			f.Close()
+			return errors.New("bot token file must be a regular file with mode 0600 or stricter")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 4097))
+		f.Close()
+		if err != nil || len(data) > 4096 {
+			return errors.New("cannot read bot token file or token file too large")
+		}
+		token = strings.TrimSpace(string(data))
+	}
+	if *discover {
+		if token == "" {
+			return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file locally first")
+		}
+		fmt.Println("Send /start in a private message to your bot now. Do not run this alongside the bridge.")
+		client := telegram.New(token)
+		var offset int64
+		for {
+			updates, err := client.GetUpdates(ctx, offset)
+			if err != nil {
+				return err
+			}
+			found := false
+			for _, u := range updates {
+				if u.UpdateID >= offset {
+					offset = u.UpdateID + 1
+				}
+				if u.Message != nil && u.Message.From != nil && u.Message.Chat.Type == "private" {
+					fmt.Printf("Private message sender ID: %d\n", u.Message.From.ID)
+					found = true
+				}
+			}
+			if found {
+				fmt.Println("Use your own sender ID as owner_id. Pending messages remain available to the bridge.")
+				return nil
+			}
+		}
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	binary, err := exec.LookPath(cfg.CakeBinary)
+	if err != nil {
+		return fmt.Errorf("cake executable: %w", err)
+	}
+	binary, err = filepath.Abs(binary)
+	if err != nil {
+		return err
+	}
+	cfg.CakeBinary = binary
+	if *check {
+		fmt.Printf("Configuration valid: %d projects, default %s, cake %s\n", len(cfg.Projects), cfg.DefaultProject, binary)
+		return nil
+	}
+	if token == "" {
+		return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file")
+	}
+	store, err := state.Open(cfg.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}}
+	log.Printf("cake-telegram ready; project %s", cfg.DefaultProject)
+	return service.Run(ctx)
+}

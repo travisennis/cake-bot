@@ -1,0 +1,212 @@
+// Package runner adapts cake's stream-json process interface.
+package runner
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type Runner struct{ Binary string }
+type Result struct {
+	SessionID string
+	Text      string
+	Err       error
+}
+
+const maxEvent = 4 << 20
+const maxStderr = 16 << 10
+const terminationGrace = 2 * time.Second
+
+type boundedBuffer struct{ data []byte }
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if remaining := maxStderr - len(b.data); remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		b.data = append(b.data, p...)
+	}
+	return n, nil
+}
+
+// Run returns only the final task result. Intermediate reasoning and tool events
+// are deliberately ignored. onSession runs before any further event is read.
+func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession func(string) error) Result {
+	result := Result{SessionID: sessionID}
+	if err := ctx.Err(); err != nil {
+		result.Err = err
+		return result
+	}
+	binary := r.Binary
+	if binary == "" {
+		binary = "cake"
+	}
+	args := []string{"--output-format", "stream-json"}
+	if sessionID != "" {
+		args = append(args, "--resume", sessionID)
+	}
+	args = append(args, "-")
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "TELEGRAM_BOT_TOKEN=") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		result.Err = err
+		return result
+	}
+	defer stdoutR.Close()
+	defer stdoutW.Close()
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		result.Err = err
+		return result
+	}
+	defer stderrR.Close()
+	defer stderrW.Close()
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
+	if err = cmd.Start(); err != nil {
+		result.Err = fmt.Errorf("start cake: %w", err)
+		return result
+	}
+	stdoutW.Close()
+	stderrW.Close()
+	abort := make(chan struct{})
+	finished := make(chan struct{})
+	watcherDone := make(chan struct{})
+	var abortOnce sync.Once
+	stop := func() { abortOnce.Do(func() { close(abort) }) }
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-ctx.Done():
+		case <-abort:
+		case <-finished:
+			return
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		timer := time.NewTimer(terminationGrace)
+		defer timer.Stop()
+		select {
+		case <-finished:
+		case <-timer.C:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}()
+	var stderr boundedBuffer
+	stderrDone := make(chan struct{})
+	go func() { _, _ = io.Copy(&stderr, stderrR); close(stderrDone) }()
+	parsed := make(chan Result, 1)
+	go func() {
+		out := Result{SessionID: sessionID}
+		complete := false
+		scanner := bufio.NewScanner(stdoutR)
+		scanner.Buffer(make([]byte, 64<<10), maxEvent)
+		for scanner.Scan() {
+			var event struct {
+				Type      string          `json:"type"`
+				SessionID string          `json:"session_id"`
+				Subtype   string          `json:"subtype"`
+				IsError   bool            `json:"is_error"`
+				Result    string          `json:"result"`
+				Error     json.RawMessage `json:"error"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+				out.Err = fmt.Errorf("invalid cake stream: %w", err)
+				stop()
+				break
+			}
+			switch event.Type {
+			case "task_start":
+				if event.SessionID == "" {
+					out.Err = errors.New("cake task_start missing session_id")
+					stop()
+					break
+				}
+				out.SessionID = event.SessionID
+				if onSession != nil {
+					if err := onSession(event.SessionID); err != nil {
+						out.Err = fmt.Errorf("persist cake session: %w", err)
+						stop()
+					}
+				}
+			case "task_complete":
+				if complete {
+					out.Err = errors.New("duplicate cake task_complete")
+					stop()
+					break
+				}
+				complete = true
+				if event.SessionID != "" {
+					out.SessionID = event.SessionID
+				}
+				out.Text = event.Result
+				if event.IsError || event.Subtype != "success" {
+					detail := event.Result
+					if len(event.Error) > 0 && string(event.Error) != "null" {
+						var msg string
+						if json.Unmarshal(event.Error, &msg) == nil {
+							detail = msg
+						} else {
+							detail = string(event.Error)
+						}
+					}
+					out.Err = fmt.Errorf("cake task failed (%s): %s", event.Subtype, detail)
+				}
+			}
+			if out.Err != nil {
+				stop()
+				break
+			}
+		}
+		if err := scanner.Err(); err != nil && out.Err == nil {
+			out.Err = fmt.Errorf("read cake stream: %w", err)
+			stop()
+		}
+		if !complete && out.Err == nil {
+			out.Err = errors.New("cake stream ended without task_complete")
+			stop()
+		}
+		parsed <- out
+	}()
+	waitErr := cmd.Wait()
+	close(finished)
+	<-watcherDone
+	// A child may retain stdout/stderr after cake exits. Kill its process group,
+	// then close our readers so such descriptors cannot hold the bridge open.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	select {
+	case result = <-parsed:
+	case <-time.After(time.Second):
+		stdoutR.Close()
+		result = <-parsed
+	}
+	stderrR.Close()
+	<-stderrDone
+	if ctx.Err() != nil {
+		result.Err = ctx.Err()
+	} else if waitErr != nil && result.Err == nil {
+		result.Err = fmt.Errorf("cake exited: %w", waitErr)
+	}
+	if result.Err != nil && len(stderr.data) > 0 {
+		result.Err = fmt.Errorf("%w (stderr: %s)", result.Err, strings.TrimSpace(string(stderr.data)))
+	}
+	return result
+}

@@ -1,0 +1,164 @@
+// Package telegram provides the small Bot API surface used by the bridge.
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type User struct {
+	ID int64 `json:"id"`
+}
+type Chat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
+}
+type Message struct {
+	MessageID int64  `json:"message_id"`
+	From      *User  `json:"from"`
+	Chat      Chat   `json:"chat"`
+	Text      string `json:"text"`
+}
+type Update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message"`
+}
+
+type Client struct {
+	token   string
+	baseURL string
+	http    *http.Client
+}
+
+func New(token string) *Client {
+	return &Client{token: token, baseURL: "https://api.telegram.org", http: &http.Client{Timeout: 45 * time.Second}}
+}
+
+type response struct {
+	OK         bool            `json:"ok"`
+	Result     json.RawMessage `json:"result"`
+	ErrorCode  int             `json:"error_code"`
+	Parameters struct {
+		RetryAfter int `json:"retry_after"`
+	} `json:"parameters"`
+}
+
+// apiError deliberately omits Telegram's arbitrary description and request URL.
+type apiError struct{ code, retryAfter int }
+
+func (e *apiError) Error() string { return fmt.Sprintf("Telegram API error (%d)", e.code) }
+
+func (c *Client) call(ctx context.Context, method string, payload any) (json.RawMessage, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, errors.New("encode Telegram request")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+c.token+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("create Telegram request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("Telegram HTTP request failed")
+	}
+	defer resp.Body.Close()
+	var envelope response
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&envelope); err != nil {
+		return nil, errors.New("invalid Telegram response")
+	}
+	if !envelope.OK || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		code := envelope.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		return nil, &apiError{code, envelope.Parameters.RetryAfter}
+	}
+	return envelope.Result, nil
+}
+
+func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
+	result, err := c.call(ctx, "getUpdates", struct {
+		Offset         int64    `json:"offset"`
+		Timeout        int      `json:"timeout"`
+		AllowedUpdates []string `json:"allowed_updates"`
+	}{offset, 30, []string{"message"}})
+	if err != nil {
+		return nil, err
+	}
+	var updates []Update
+	if err := json.Unmarshal(result, &updates); err != nil {
+		return nil, errors.New("invalid Telegram updates")
+	}
+	return updates, nil
+}
+
+func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
+	for _, chunk := range Split(text) {
+		for attempt := 0; ; attempt++ {
+			_, err := c.call(ctx, "sendMessage", struct {
+				ChatID             int64  `json:"chat_id"`
+				Text               string `json:"text"`
+				LinkPreviewOptions struct {
+					IsDisabled bool `json:"is_disabled"`
+				} `json:"link_preview_options"`
+			}{chatID, chunk, struct {
+				IsDisabled bool `json:"is_disabled"`
+			}{true}})
+			if err == nil {
+				break
+			}
+			var api *apiError
+			if !errors.As(err, &api) || api.code != 429 || attempt >= 2 || api.retryAfter < 0 || api.retryAfter > 60 {
+				return err
+			}
+			delay := time.Duration(api.retryAfter) * time.Second
+			if delay == 0 {
+				delay = time.Second
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return nil
+}
+
+// Split divides text at Telegram's 4096 UTF-16 unit limit without breaking runes.
+// Supplementary runes need two units. Empty input produces no chunks.
+func Split(text string) []string {
+	var result []string
+	var b strings.Builder
+	units := 0
+	for _, r := range text {
+		n := 1
+		if r > 0xffff {
+			n = 2
+		}
+		if units+n > 4096 {
+			result = append(result, b.String())
+			b.Reset()
+			units = 0
+		}
+		b.WriteRune(r)
+		units += n
+	}
+	if b.Len() > 0 {
+		result = append(result, b.String())
+	}
+	return result
+}

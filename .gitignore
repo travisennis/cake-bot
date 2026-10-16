@@ -1,0 +1,5 @@
+/bin/
+/config.json
+/state.json*
+.env
+*.log

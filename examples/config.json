@@ -1,0 +1,9 @@
+{
+  "owner_id": 123456789,
+  "projects": {
+    "cake": "/Users/travisennis/Projects/cake/cake"
+  },
+  "default_project": "cake",
+  "cake_binary": "/Users/travisennis/bin/cake",
+  "state_path": "/Users/travisennis/Library/Application Support/cake-telegram/state.json"
+}

@@ -1,0 +1,75 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fake(t *testing.T, body string) Runner {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cake")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return Runner{Binary: path}
+}
+func TestRun(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "must-not-inherit")
+	r := fake(t, `test "$#" = 5 || exit 10
+ test "$1 $2 $3 $4 $5" = '--output-format stream-json --resume prior -' || exit 11
+ test -z "$TELEGRAM_BOT_TOKEN" || exit 12
+ test "$(cat)" = 'hello' || exit 13
+ printf '%s\n' '{"type":"task_start","session_id":"current"}' '{"type":"reasoning","text":"secret"}' '{"type":"tool_result","result":"tool secret"}' '{"type":"task_complete","session_id":"current","subtype":"success","is_error":false,"result":"final answer"}'
+`)
+	var session string
+	result := r.Run(context.Background(), t.TempDir(), "prior", "hello", func(s string) error { session = s; return nil })
+	if result.Err != nil || session != "current" || result.SessionID != "current" || result.Text != "final answer" {
+		t.Fatalf("result=%+v session=%s", result, session)
+	}
+}
+func TestFailures(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"missing", `printf '%s\n' '{"type":"task_start","session_id":"s"}'`, "without task_complete"},
+		{"malformed", `echo broken`, "invalid cake stream"},
+		{"exit", `printf '%s\n' '{"type":"task_complete","subtype":"success","result":"ok"}'; exit 2`, "cake exited"},
+		{"task", `printf '%s\n' '{"type":"task_complete","subtype":"error","is_error":true,"error":"provider failed"}'`, "provider failed"},
+		{"large", `head -c 5000000 /dev/zero | tr '\000' x`, "read cake stream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fake(t, tc.body).Run(context.Background(), t.TempDir(), "", "", nil)
+			if got.Err == nil || !strings.Contains(got.Err.Error(), tc.want) {
+				t.Fatalf("got %+v; want %s", got, tc.want)
+			}
+		})
+	}
+}
+func TestCallbackFailureCancels(t *testing.T) {
+	sentinel := errors.New("storage unavailable")
+	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"s"}'; sleep 30`)
+	start := time.Now()
+	got := r.Run(context.Background(), t.TempDir(), "", "", func(string) error { return sentinel })
+	if !errors.Is(got.Err, sentinel) || time.Since(start) > 4*time.Second {
+		t.Fatalf("got %+v after %s", got, time.Since(start))
+	}
+}
+func TestCancellationKillsIgnoringProcess(t *testing.T) {
+	r := fake(t, `trap '' TERM; printf '%s\n' '{"type":"task_start","session_id":"s"}'; while :; do sleep 30; done`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := time.Now()
+	got := r.Run(ctx, t.TempDir(), "", "", func(string) error { cancel(); return nil })
+	if !errors.Is(got.Err, context.Canceled) || time.Since(start) > 4*time.Second {
+		t.Fatalf("got %+v after %s", got, time.Since(start))
+	}
+}
+func TestBoundsStderr(t *testing.T) {
+	got := fake(t, `head -c 100000 /dev/zero | tr '\000' x; head -c 100000 /dev/zero | tr '\000' e >&2`).Run(context.Background(), t.TempDir(), "", "", nil)
+	if got.Err == nil || len(got.Err.Error()) > maxStderr+1024 {
+		t.Fatalf("unbounded error")
+	}
+}
