@@ -62,10 +62,12 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "TELEGRAM_BOT_TOKEN=") {
+		if !strings.HasPrefix(v, "TELEGRAM_BOT_TOKEN=") && !strings.HasPrefix(v, "CAKE_INTERACTION_CHANNEL=") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
+	// Hooks use this explicit marker to add channel-specific developer context.
+	cmd.Env = append(cmd.Env, "CAKE_INTERACTION_CHANNEL=telegram")
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		result.Err = err

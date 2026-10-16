@@ -20,9 +20,11 @@ func fake(t *testing.T, body string) Runner {
 }
 func TestRun(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "must-not-inherit")
+	t.Setenv("CAKE_INTERACTION_CHANNEL", "terminal")
 	r := fake(t, `test "$#" = 5 || exit 10
  test "$1 $2 $3 $4 $5" = '--output-format stream-json --resume prior -' || exit 11
  test -z "$TELEGRAM_BOT_TOKEN" || exit 12
+ test "$CAKE_INTERACTION_CHANNEL" = telegram || exit 14
  test "$(cat)" = 'hello' || exit 13
  printf '%s\n' '{"type":"task_start","session_id":"current"}' '{"type":"reasoning","text":"secret"}' '{"type":"tool_result","result":"tool secret"}' '{"type":"task_complete","session_id":"current","subtype":"success","is_error":false,"result":"final answer"}'
 `)
@@ -71,5 +73,17 @@ func TestBoundsStderr(t *testing.T) {
 	got := fake(t, `head -c 100000 /dev/zero | tr '\000' x; head -c 100000 /dev/zero | tr '\000' e >&2`).Run(context.Background(), t.TempDir(), "", "", nil)
 	if got.Err == nil || len(got.Err.Error()) > maxStderr+1024 {
 		t.Fatalf("unbounded error")
+	}
+}
+
+func TestNewRunSetsTelegramChannel(t *testing.T) {
+	t.Setenv("CAKE_INTERACTION_CHANNEL", "")
+	r := fake(t, `test "$#" = 3 || exit 10
+ test "$CAKE_INTERACTION_CHANNEL" = telegram || exit 14
+ printf '%s\n' '{"type":"task_start","session_id":"new"}' '{"type":"task_complete","session_id":"new","subtype":"success","result":"ok"}'
+ `)
+	result := r.Run(context.Background(), t.TempDir(), "", "hello", nil)
+	if result.Err != nil {
+		t.Fatal(result.Err)
 	}
 }
