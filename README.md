@@ -134,3 +134,7 @@ just check
 ```
 
 Tests use fake cake processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, session continuation, queue/cancel behavior, restart recovery, state locking, subprocess cancellation, response chunking, and delivery failures.
+
+`just check` also requires Python 3 and tests the copyable interaction hook for
+new/resumed turns, instruction edits, channel/event filtering, invalid input,
+and missing or empty instructions.
