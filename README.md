@@ -9,11 +9,14 @@ Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executa
 ## Build
 
 ```sh
+just hooks
 just build
 # Or: go build -o bin/cake-telegram ./cmd/cake-telegram
 ```
 
 The executable is `bin/cake-telegram`. `just install` builds it into `~/bin`.
+Run `just hooks` once per clone to install the `commit-msg` hook that requires
+Conventional Commits.
 
 ## First-time setup on Trav's Mac
 
