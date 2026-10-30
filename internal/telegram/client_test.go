@@ -44,6 +44,53 @@ func TestGetUpdates(t *testing.T) {
 	}
 }
 
+func TestGetMe(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		topics bool
+		allows bool
+	}{
+		{"enabled", true, true},
+		{"disabled", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/botsecret-token/getMe" {
+					t.Errorf("request: %s %s", r.Method, r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"ok":true,"result":{"id":7,"username":"cake_bot","has_topics_enabled":%t,"allows_users_to_create_topics":%t}}`, tc.topics, tc.allows)
+			})
+			info, err := c.GetMe(context.Background())
+			if err != nil || info.ID != 7 || info.Username != "cake_bot" || info.HasTopicsEnabled != tc.topics || info.AllowsUsersToCreateTopics != tc.allows {
+				t.Fatalf("info=%+v err=%v", info, err)
+			}
+		})
+	}
+}
+
+func TestGetMeRejectsInvalidResultWithoutToken(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"result":"secret-token"}`)
+	})
+	_, err := c.GetMe(context.Background())
+	if err == nil || strings.Contains(err.Error(), "secret-token") {
+		t.Fatal(err)
+	}
+}
+
+func TestGetMeHonorsContext(t *testing.T) {
+	release := make(chan struct{})
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	})
+	t.Cleanup(func() { close(release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.GetMe(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
 func TestSendChunksPlainText(t *testing.T) {
 	var got []string
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {

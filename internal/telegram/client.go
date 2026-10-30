@@ -31,6 +31,14 @@ type Update struct {
 	Message  *Message `json:"message"`
 }
 
+// BotInfo is the subset of getMe used by the bridge and -check-bot.
+type BotInfo struct {
+	ID                        int64  `json:"id"`
+	Username                  string `json:"username"`
+	HasTopicsEnabled          bool   `json:"has_topics_enabled"`
+	AllowsUsersToCreateTopics bool   `json:"allows_users_to_create_topics"`
+}
+
 type Client struct {
 	token   string
 	baseURL string
@@ -101,6 +109,19 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 		return nil, errors.New("invalid Telegram updates")
 	}
 	return updates, nil
+}
+
+// GetMe returns the bot identity and the topic capabilities used by the bridge.
+func (c *Client) GetMe(ctx context.Context) (BotInfo, error) {
+	result, err := c.call(ctx, "getMe", struct{}{})
+	if err != nil {
+		return BotInfo{}, err
+	}
+	var info BotInfo
+	if err := json.Unmarshal(result, &info); err != nil {
+		return BotInfo{}, errors.New("invalid Telegram getMe response")
+	}
+	return info, nil
 }
 
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {

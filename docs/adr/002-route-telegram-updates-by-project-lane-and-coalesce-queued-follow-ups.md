@@ -175,52 +175,31 @@ fail closed as they do today.
 The bot's topic capability must be recorded before enabling `topics: "auto"`.
 `getMe` was not reachable from the authoring shell because the token lives
 under `~/Library/Application Support/cake-telegram` and the Cake sandbox denies
-that path. Run a local script that reads the token file in-process; never put
-the token in shell argv, history, or a curl config. Before the check, revoke
-any token that has appeared in a transcript or chat and replace the token file,
-then record the result before turning topics on:
+that path. Build the bridge and run its diagnostic from a normal terminal:
 
 ```sh
-python3 - <<'PY'
-import json
-import pathlib
-import urllib.error
-import urllib.request
-
-token = pathlib.Path.home().joinpath(
-    "Library/Application Support/cake-telegram/bot-token"
-).read_text().strip()
-req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe")
-try:
-    with urllib.request.urlopen(req, timeout=15) as response:
-        data = json.load(response)
-except urllib.error.HTTPError as error:
-    data = json.load(error)
-except Exception as error:
-    raise SystemExit(f"getMe failed: {type(error).__name__}")
-if not data.get("ok"):
-    raise SystemExit(f"getMe failed: {data.get('description', 'unknown error')}")
-result = data["result"]
-print(json.dumps({
-    "username": result.get("username"),
-    "has_topics_enabled": result.get("has_topics_enabled"),
-    "allows_users_to_create_topics": result.get("allows_users_to_create_topics"),
-}, indent=2))
-PY
+./bin/cake-telegram -check-bot \
+  -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
 ```
 
-The implementation adds a safe `-check-bot` diagnostic that prints only the
-username and the two topic flags, so the check can be repeated without exposing
-the token. If topic mode is unavailable, leave it off; the rest of this
-decision is unchanged.
+`-check-bot` reads the token file in-process, calls `getMe` with a 15-second
+timeout, and prints only `username`, `has_topics_enabled`, and
+`allows_users_to_create_topics`. It does not poll, send a message, load project
+configuration, or run cake. Never put the token in shell argv, shell history,
+or a curl config. Before the check, revoke any token that has appeared in a
+transcript or chat and replace the token file, then record the result before
+turning topics on. Task 007 delivers this diagnostic; task 004 depends on it.
+If topic mode is unavailable, leave it off; the rest of this decision is
+unchanged.
 
 ### Work breakdown
 
 - **002** — lane state and serialized scheduler, migration, `/status`,
   `/queue`, and cancellation scope.
 - **003** — reply-index and alias-prefix routing.
-- **004** — opt-in private-chat topics, `getMe` capability check, and the safe
-  `-check-bot` diagnostic.
+- **004** — opt-in private-chat topics and startup capability detection, using
+  `GetMe` from task 007.
+- **007** — token-safe `-check-bot` diagnostic built before the lane work.
 - **005** — per-lane coalescing, edited messages, failure hold, and
   `/continue`.
 - **006** — README, example configuration, help text, and generated indexes.
@@ -249,6 +228,8 @@ decision is unchanged.
   old-state migration, routing precedence, topic fallback, reply-index bounds,
   coalescing with command barriers, edited messages, failure hold/release, and
   restart recovery.
+- `-check-bot` is covered with fake `getMe` responses for enabled/disabled
+  topics and with a context timeout; it never prints the token.
 - Tests use fake Telegram and runner implementations; no real model calls and
   no real bot token.
 - `go test -race ./...`, `go vet ./...`, `go build ./...`, and `just check`

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/travisennis/cake-telegram/internal/bridge"
 	"github.com/travisennis/cake-telegram/internal/compact"
@@ -35,11 +36,21 @@ func run() error {
 	}
 	path := flag.String("config", filepath.Join(configDir, "cake-telegram", "config.json"), "configuration JSON path")
 	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
+	checkBot := flag.Bool("check-bot", false, "print bot username and topic capability from getMe; does not poll, send, or run cake")
 	tokenFile := flag.String("token-file", "", "read bot token from a private file instead of environment")
 	discover := flag.Bool("discover-owner", false, "show sender IDs from private messages to your bot; does not run cake")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments; use -help")
+	}
+	modes := 0
+	for _, enabled := range []bool{*check, *checkBot, *discover} {
+		if enabled {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return errors.New("use only one of -check, -check-bot, or -discover-owner")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -64,6 +75,19 @@ func run() error {
 			return errors.New("cannot read bot token file or token file too large")
 		}
 		token = strings.TrimSpace(string(data))
+	}
+	if *checkBot {
+		if token == "" {
+			return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		info, err := telegram.New(token).GetMe(ctx)
+		if err != nil {
+			return err
+		}
+		printBotInfo(os.Stdout, info)
+		return nil
 	}
 	if *discover {
 		if token == "" {
@@ -134,4 +158,8 @@ func run() error {
 	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}, Compactor: compact.Client{}}
 	log.Printf("cake-telegram ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
+}
+
+func printBotInfo(w io.Writer, info telegram.BotInfo) {
+	fmt.Fprintf(w, "username: %s\nhas_topics_enabled: %t\nallows_users_to_create_topics: %t\n", info.Username, info.HasTopicsEnabled, info.AllowsUsersToCreateTopics)
 }

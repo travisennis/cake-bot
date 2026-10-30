@@ -60,6 +60,15 @@ Conventional Commits.
 
    `-check` validates configuration and resolves the cake executable (and `cake-compact` when compaction is enabled) without contacting Telegram or calling a model. Send `/status` to test connectivity without invoking cake. Sending ordinary text starts a real task using your normal cake provider and quota.
 
+   To check the bot's topic capability without polling, sending a message, or loading project configuration:
+
+   ```sh
+   ./bin/cake-telegram -check-bot \
+     -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
+   ```
+
+   `-check-bot` reads the token file in-process, calls `getMe` with a 15-second timeout, and prints only `username`, `has_topics_enabled`, and `allows_users_to_create_topics`. It never prints the token.
+
 The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-file` takes precedence and requires private file permissions. The token is never printed and that environment variable is removed from cake's child environment. The token file is still a local secret: keep it out of project directories and do not instruct cake to read it.
 
 ## Conversation controls
