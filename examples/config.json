@@ -6,6 +6,15 @@
   "default_project": "cake",
   "cake_binary": "/Users/travisennis/bin/cake",
   "state_path": "/Users/travisennis/Library/Application Support/cake-telegram/state.json",
+  "lanes": {
+    "max_concurrent": 1,
+    "max_pending_per_project": 20,
+    "coalesce": true
+  },
+  "routing": {
+    "reply": true,
+    "prefix": true
+  },
   "compaction": {
     "enabled": false,
     "binary": "cake-compact",

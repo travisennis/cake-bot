@@ -575,9 +575,8 @@ func projectNames(projects map[string]string) []string {
 	return names
 }
 
-// routeMessage applies deterministic routing in precedence order: topic (task
-// 004), reply, alias prefix, default lane. It never mutates the default lane or
-// calls a model.
+// routeMessage applies deterministic routing in precedence order: reply, alias
+// prefix, default lane. It never mutates the default lane or calls a model.
 func routeMessage(m *telegram.Message, d *state.Data, projects []string, routing config.Routing) (project, prompt string) {
 	text := strings.TrimSpace(m.Text)
 	if routing.Reply && m.ReplyToMessage != nil {
@@ -677,7 +676,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 	command := strings.SplitN(fields[0], "@", 2)[0]
 	switch command {
 	case "/start", "/help":
-		reply("Send a task to work in the default project. Follow-up messages continue its conversation. Reply to a bridge message or prefix an alias (cake: ...) to route one message.\n/project [name] — list or select the default project\n/new [project] — fresh conversation in the default or named project\n/status — every project lane\n/queue — pending counts and the next job per lane\n/continue [project|all] — release held lanes and run their pending messages\n/cancel [project|all] — stop one lane or all lanes and clear their queues\n/retry — resend failed replies (may duplicate)\n/help — this help")
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — list or set the default project\n/new [project] — start a fresh conversation after pending work\n/status — every project lane\n/queue — pending counts and next job per lane\n/continue [project|all] — release held lanes and run pending messages\n/cancel [project|all] — stop lanes and clear queues\n/retry — resend failed replies (may duplicate)\n/help — this help")
 	case "/project":
 		if len(fields) == 1 {
 			reply("Default: " + d.DefaultLane + "\nProjects: " + strings.Join(s.names, ", "))

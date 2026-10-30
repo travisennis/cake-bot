@@ -294,6 +294,29 @@ func TestOwnerPrivateAuthorizationAndDuplicateUpdates(t *testing.T) {
 	}
 }
 
+func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "/help")}
+	text := h.sentAll(t, "/help — this help")
+	for _, want := range []string{
+		"Consecutive queued tasks run as one turn",
+		"/new [project]",
+		"/status — every project lane",
+		"/queue — pending counts and next job per lane",
+		"/continue [project|all]",
+		"/cancel [project|all]",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("help missing %q:\n%s", want, text)
+		}
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	assertNoCalls(t, h)
+}
+
 func TestPromptsAreSerialAndResumePersistedSession(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "first")}
@@ -1244,6 +1267,28 @@ func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
 	if h.err != nil {
 		t.Fatal(h.err)
 	}
+}
+
+func TestContinueAllReleasesEveryHeldLane(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
+		d.DefaultLane = "a"
+		d.Lanes = map[string]*state.Lane{
+			"a": {Held: true},
+			"b": {Held: true},
+		}
+	}, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/continue all")}
+	h.sent(t, "Resumed 2 held lane(s).")
+	for _, name := range []string{"a", "b"} {
+		if lane := h.b.Store.Data.Lanes[name]; lane == nil || lane.Held {
+			t.Fatalf("lane %s still held: %#v", name, lane)
+		}
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	assertNoCalls(t, h)
 }
 
 func TestRestartHoldCanContinueWithoutReplayingActiveJob(t *testing.T) {

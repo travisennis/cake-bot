@@ -102,6 +102,57 @@ func TestLoadRoutingDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var lanes Lanes
+	if err := json.Unmarshal(raw["lanes"], &lanes); err != nil {
+		t.Fatalf("example lanes: %v", err)
+	}
+	wantLanes := Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}
+	if lanes != wantLanes {
+		t.Fatalf("example lanes = %+v, want %+v", lanes, wantLanes)
+	}
+	var routing map[string]bool
+	if err := json.Unmarshal(raw["routing"], &routing); err != nil {
+		t.Fatalf("example routing: %v", err)
+	}
+	if len(routing) != 2 || !routing["reply"] || !routing["prefix"] {
+		t.Fatalf("example routing = %+v, want reply and prefix only", routing)
+	}
+
+	// The checked-in example uses Trav's machine paths. Load a copy with a
+	// temporary project and state path to validate the rest of the document.
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	example.Projects = map[string]string{"cake": dir}
+	example.StatePath = filepath.Join(dir, "state.json")
+	modified, err := json.Marshal(example)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, modified, 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Lanes != wantLanes || loaded.Routing != (Routing{Reply: true, Prefix: true}) {
+		t.Fatalf("loaded example lanes/routing = %+v %+v", loaded.Lanes, loaded.Routing)
+	}
+}
+
 func TestLoadCompactionDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
