@@ -192,6 +192,11 @@ turning topics on. Task 007 delivers this diagnostic; task 004 depends on it.
 If topic mode is unavailable, leave it off; the rest of this decision is
 unchanged.
 
+**Result (2026-10-30):** `TLE_CakeBot` reports `has_topics_enabled=false` and
+`allows_users_to_create_topics=false`. Topic mode stays off; task 004 is
+blocked until the bot capability changes. Reply/prefix routing and lanes are
+unaffected.
+
 ### Work breakdown
 
 - **002** — lane state and serialized scheduler, migration, `/status`,
