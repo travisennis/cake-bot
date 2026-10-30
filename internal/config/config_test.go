@@ -72,6 +72,36 @@ func TestLoadLaneDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadRoutingDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	base := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q`, dir, filepath.Join(dir, "state.json"))
+	for _, tc := range []struct {
+		name   string
+		extra  string
+		reply  bool
+		prefix bool
+	}{
+		{"omitted", "}", true, true},
+		{"empty object", `,"routing":{}}`, true, true},
+		{"explicit", `,"routing":{"reply":false,"prefix":false}}`, false, false},
+		{"reply only", `,"routing":{"reply":false}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(base+tc.extra), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Routing.Reply != tc.reply || c.Routing.Prefix != tc.prefix {
+				t.Fatalf("routing = %+v, want reply=%t prefix=%t", c.Routing, tc.reply, tc.prefix)
+			}
+		})
+	}
+}
+
 func TestLoadCompactionDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

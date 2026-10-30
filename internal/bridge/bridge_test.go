@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,11 +22,20 @@ import (
 
 const testOwner int64 = 123
 
+type sentMessage struct {
+	ID               int64
+	ChatID           int64
+	ReplyToMessageID int64
+	Text             string
+}
+
 type fakeTelegram struct {
-	updates  chan []telegram.Update
-	offsets  chan int64
-	sent     chan string
-	failText string
+	updates   chan []telegram.Update
+	offsets   chan int64
+	sent      chan string
+	delivered chan sentMessage
+	failText  string
+	nextID    atomic.Int64
 }
 
 func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram.Update, error) {
@@ -41,16 +51,23 @@ func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram
 		return nil, ctx.Err()
 	}
 }
-func (f *fakeTelegram) SendMessage(ctx context.Context, _ int64, text string) error {
+func (f *fakeTelegram) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]telegram.Message, error) {
+	id := f.nextID.Add(1)
+	message := telegram.Message{MessageID: id, Chat: telegram.Chat{ID: chatID}, Text: text}
+	select {
+	case f.delivered <- sentMessage{ID: id, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	select {
 	case f.sent <- text:
 	case <-ctx.Done():
-		return ctx.Err()
+		return []telegram.Message{message}, ctx.Err()
 	}
 	if text == f.failText {
-		return errors.New("fixture delivery failure")
+		return []telegram.Message{message}, errors.New("fixture delivery failure")
 	}
-	return nil
+	return []telegram.Message{message}, nil
 }
 
 type runCall struct {
@@ -145,10 +162,11 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 	for _, name := range projects {
 		dirs[name] = t.TempDir()
 	}
-	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), failText: failText}
+	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), failText: failText}
+	tg.nextID.Store(1000)
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
-	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: projects[0], Projects: dirs, Lanes: config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
+	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: projects[0], Projects: dirs, Lanes: config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}, Routing: config.Routing{Reply: true, Prefix: true}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
 	if configure != nil {
 		configure(h.b)
 	}
@@ -212,8 +230,22 @@ func (h *harness) sentAll(t *testing.T, wants ...string) string {
 		}
 	}
 }
+func (h *harness) delivered(t *testing.T, text string) sentMessage {
+	t.Helper()
+	for {
+		message := receive(t, h.tg.delivered)
+		if strings.Contains(message.Text, text) {
+			return message
+		}
+	}
+}
 func update(id int64, text string) telegram.Update {
 	return telegram.Update{UpdateID: id, Message: &telegram.Message{MessageID: id, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
+}
+func replyUpdate(id, replyTo int64, text string) telegram.Update {
+	u := update(id, text)
+	u.Message.ReplyToMessage = &telegram.Message{MessageID: replyTo}
+	return u
 }
 func assertNoCalls(t *testing.T, h *harness) {
 	t.Helper()
@@ -618,6 +650,164 @@ func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
 	}
 	a2.finish <- runner.Result{Text: "a2 done"}
 	h.sent(t, "a2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
+	d := &state.Data{
+		DefaultLane: "a",
+		ReplyIndex: []state.ReplyEntry{
+			{MessageID: 900, Project: "b"},
+			{MessageID: 902, Project: "gone"},
+		},
+	}
+	projects := []string{"Cake", "a", "b"}
+	both := config.Routing{Reply: true, Prefix: true}
+	tests := []struct {
+		name    string
+		text    string
+		replyTo int64
+		routing config.Routing
+		project string
+		prompt  string
+	}{
+		{name: "default", text: "task", routing: both, project: "a", prompt: "task"},
+		{name: "reply beats prefix", text: "Cake: task", replyTo: 900, routing: both, project: "b", prompt: "Cake: task"},
+		{name: "unknown reply", text: "task", replyTo: 901, routing: both, project: "a", prompt: "task"},
+		{name: "removed reply project", text: "task", replyTo: 902, routing: both, project: "a", prompt: "task"},
+		{name: "prefix case insensitive", text: "cake: fix tests", routing: both, project: "Cake", prompt: "fix tests"},
+		{name: "prefix exact", text: "Cake:fix tests", routing: both, project: "Cake", prompt: "fix tests"},
+		{name: "prefix empty prompt", text: "cake:", routing: both, project: "Cake", prompt: ""},
+		{name: "unknown alias", text: "nope: keep this", routing: both, project: "a", prompt: "nope: keep this"},
+		{name: "reply disabled", text: "cake: fix", replyTo: 900, routing: config.Routing{Reply: false, Prefix: true}, project: "Cake", prompt: "fix"},
+		{name: "prefix disabled", text: "cake: fix", routing: config.Routing{Reply: true, Prefix: false}, project: "a", prompt: "cake: fix"},
+		{name: "both disabled", text: "cake: fix", replyTo: 900, routing: config.Routing{Reply: false, Prefix: false}, project: "a", prompt: "cake: fix"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &telegram.Message{Text: tc.text}
+			if tc.replyTo != 0 {
+				m.ReplyToMessage = &telegram.Message{MessageID: tc.replyTo}
+			}
+			project, prompt := routeMessage(m, d, projects, tc.routing)
+			if project != tc.project || prompt != tc.prompt {
+				t.Fatalf("route = %q %q, want %q %q", project, prompt, tc.project, tc.prompt)
+			}
+		})
+	}
+	if d.DefaultLane != "a" {
+		t.Fatalf("router changed default lane to %q", d.DefaultLane)
+	}
+}
+
+func TestOutgoingRepliesThreadAndRecordProject(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	c := receive(t, h.r.calls)
+	c.finish <- runner.Result{Text: "final answer"}
+
+	ack := h.delivered(t, "Queued for p.")
+	if ack.ReplyToMessageID != 1 {
+		t.Fatalf("ack reply_to = %d, want 1", ack.ReplyToMessageID)
+	}
+	final := h.delivered(t, "final answer")
+	if final.ReplyToMessageID != 1 {
+		t.Fatalf("final reply_to = %d, want 1", final.ReplyToMessageID)
+	}
+	// A later /status reply is sent only after the final delivery has been
+	// recorded and saved by the event loop.
+	h.tg.updates <- []telegram.Update{update(2, "/status")}
+	h.sent(t, "Lanes:")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	for _, message := range []sentMessage{ack, final} {
+		if project, ok := h.b.Store.Data.ReplyProject(message.ID); !ok || project != "p" {
+			t.Fatalf("message %d maps to %q %t", message.ID, project, ok)
+		}
+	}
+}
+
+func TestReplyRoutingUsesRecordedProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "b"}}
+	}, "", nil, nil)
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "follow up")}
+	c := receive(t, h.r.calls)
+	if c.prompt != "follow up" || c.dir != h.dirs["b"] {
+		t.Fatalf("call = %+v, want project b", c)
+	}
+	h.sent(t, "Queued for b.")
+	c.finish <- runner.Result{Text: "b done"}
+	h.sent(t, "b done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if h.b.Store.Data.DefaultLane != "a" {
+		t.Fatalf("default lane changed to %q", h.b.Store.Data.DefaultLane)
+	}
+}
+
+func TestReplyToUnknownMessageFallsBackToDefault(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 999, "fallback")}
+	c := receive(t, h.r.calls)
+	if c.prompt != "fallback" || c.dir != h.dirs["a"] {
+		t.Fatalf("call = %+v, want default project a", c)
+	}
+	c.finish <- runner.Result{Text: "a done"}
+	h.sent(t, "a done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestAliasPrefixRoutesOneMessageAndStripsPrefix(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "B"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "b: fix the tests")}
+	c := receive(t, h.r.calls)
+	if c.prompt != "fix the tests" || c.dir != h.dirs["B"] {
+		t.Fatalf("call = %+v, want project B", c)
+	}
+	h.sent(t, "Queued for B.")
+	c.finish <- runner.Result{Text: "B done"}
+	h.sent(t, "B done")
+
+	h.tg.updates <- []telegram.Update{update(2, "nope: keep this")}
+	c = receive(t, h.r.calls)
+	if c.prompt != "nope: keep this" || c.dir != h.dirs["a"] {
+		t.Fatalf("unknown alias call = %+v, want unchanged default", c)
+	}
+	c.finish <- runner.Result{Text: "a done"}
+	h.sent(t, "a done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if h.b.Store.Data.DefaultLane != "a" {
+		t.Fatalf("default lane changed to %q", h.b.Store.Data.DefaultLane)
+	}
+}
+
+func TestRoutingCanBeDisabled(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "b"}}
+	}, "", nil, func(b *Bridge) {
+		b.Config.Routing = config.Routing{Reply: false, Prefix: false}
+	})
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "b: untouched")}
+	c := receive(t, h.r.calls)
+	if c.prompt != "b: untouched" || c.dir != h.dirs["a"] {
+		t.Fatalf("call = %+v, want default and unstripped", c)
+	}
+	c.finish <- runner.Result{Text: "a done"}
+	h.sent(t, "a done")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)

@@ -40,9 +40,21 @@ type Lane struct {
 }
 
 type Reply struct {
-	ChatID int64  `json:"chat_id"`
-	Text   string `json:"text"`
+	ChatID           int64  `json:"chat_id"`
+	Text             string `json:"text"`
+	ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
+	Project          string `json:"project,omitempty"`
 }
+
+// ReplyEntry records a bot message that routes a reply back to a project.
+type ReplyEntry struct {
+	MessageID int64  `json:"message_id"`
+	Project   string `json:"project"`
+}
+
+// ReplyIndexLimit bounds the durable reply index. The oldest entry is evicted
+// first so a long-lived bridge cannot grow state without limit.
+const ReplyIndexLimit = 1000
 
 type Data struct {
 	OwnerID         int64             `json:"owner_id,omitempty"`
@@ -51,6 +63,7 @@ type Data struct {
 	FailedReplies   []Reply           `json:"failed_replies,omitempty"`
 	Offset          int64             `json:"offset"`
 	DefaultLane     string            `json:"default_lane,omitempty"`
+	ReplyIndex      []ReplyEntry      `json:"reply_index,omitempty"`
 	Sessions        map[string]string `json:"sessions"`
 	Lanes           map[string]*Lane  `json:"lanes,omitempty"`
 	Outbox          []Reply           `json:"outbox"`
@@ -199,6 +212,41 @@ func (s *Store) Close() error {
 	err := s.lock.Close()
 	s.lock = nil
 	return err
+}
+
+// RecordReply appends or refreshes a bot message in the bounded reply index.
+func (d *Data) RecordReply(messageID int64, project string) {
+	if messageID <= 0 || project == "" {
+		return
+	}
+	for i := range d.ReplyIndex {
+		if d.ReplyIndex[i].MessageID == messageID {
+			d.ReplyIndex = append(d.ReplyIndex[:i], d.ReplyIndex[i+1:]...)
+			break
+		}
+	}
+	d.ReplyIndex = append(d.ReplyIndex, ReplyEntry{MessageID: messageID, Project: project})
+	d.TrimReplyIndex()
+}
+
+// ReplyProject returns the project recorded for a bot message.
+func (d *Data) ReplyProject(messageID int64) (string, bool) {
+	for i := len(d.ReplyIndex) - 1; i >= 0; i-- {
+		if d.ReplyIndex[i].MessageID == messageID {
+			return d.ReplyIndex[i].Project, true
+		}
+	}
+	return "", false
+}
+
+// TrimReplyIndex enforces ReplyIndexLimit, dropping oldest entries first.
+func (d *Data) TrimReplyIndex() {
+	if len(d.ReplyIndex) <= ReplyIndexLimit {
+		return
+	}
+	trimmed := make([]ReplyEntry, ReplyIndexLimit)
+	copy(trimmed, d.ReplyIndex[len(d.ReplyIndex)-ReplyIndexLimit:])
+	d.ReplyIndex = trimmed
 }
 
 // MigrateLanes moves the one-version legacy global queue into per-project

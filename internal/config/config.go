@@ -18,6 +18,13 @@ type Config struct {
 	StatePath      string            `json:"state_path"`
 	Compaction     Compaction        `json:"compaction"`
 	Lanes          Lanes             `json:"lanes"`
+	Routing        Routing           `json:"routing"`
+}
+
+// Routing configures deterministic project selection for ordinary messages.
+type Routing struct {
+	Reply  bool `json:"reply"`
+	Prefix bool `json:"prefix"`
 }
 
 // Lanes configures per-project scheduling. Coalesce is reserved for task 005.
@@ -36,7 +43,10 @@ type Compaction struct {
 }
 
 func Load(path string) (Config, error) {
-	c := Config{Lanes: Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}}
+	c := Config{
+		Lanes:   Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
+		Routing: Routing{Reply: true, Prefix: true},
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return c, err

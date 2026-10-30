@@ -44,6 +44,19 @@ func TestGetUpdates(t *testing.T) {
 	}
 }
 
+func TestGetUpdatesRoutingMetadata(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"result":[{"update_id":43,"message":{"message_id":2,"from":{"id":7},"chat":{"id":8,"type":"private"},"text":"hello","reply_to_message":{"message_id":9},"message_thread_id":12,"is_topic_message":true,"unknown":"ignored"},"edited_message":{"message_id":3}}]}`)
+	})
+	u, err := c.GetUpdates(context.Background(), 0)
+	if err != nil || len(u) != 1 || u[0].Message == nil || u[0].Message.ReplyToMessage == nil {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if u[0].Message.ReplyToMessage.MessageID != 9 || u[0].Message.MessageThreadID != 12 || !u[0].Message.IsTopicMessage || u[0].EditedMessage == nil {
+		t.Fatalf("%+v", u[0])
+	}
+}
+
 func TestGetMe(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -101,6 +114,9 @@ func TestSendChunksPlainText(t *testing.T) {
 		if _, ok := p["parse_mode"]; ok {
 			t.Error("parse mode set")
 		}
+		if _, ok := p["reply_parameters"]; ok {
+			t.Error("reply parameters set without a source")
+		}
 		if p["chat_id"] != float64(9) || p["link_preview_options"].(map[string]any)["is_disabled"] != true {
 			t.Errorf("payload: %v", p)
 		}
@@ -109,14 +125,49 @@ func TestSendChunksPlainText(t *testing.T) {
 			t.Error("oversize")
 		}
 		got = append(got, chunk)
-		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, len(got))
 	})
 	want := strings.Repeat("😀", 2047) + "abc" + strings.Repeat("x", 4096)
-	if err := c.SendMessage(context.Background(), 9, want); err != nil {
+	sent, err := c.SendMessage(context.Background(), 9, want, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 3 || strings.Join(got, "") != want {
 		t.Fatalf("chunks %d", len(got))
+	}
+	if len(sent) != 3 || sent[0].MessageID != 1 || sent[2].MessageID != 3 {
+		t.Fatalf("sent = %+v", sent)
+	}
+}
+
+func TestSendMessageReplyParameters(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			ReplyParameters struct {
+				MessageID                int64 `json:"message_id"`
+				AllowSendingWithoutReply bool  `json:"allow_sending_without_reply"`
+			} `json:"reply_parameters"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		if p.ReplyParameters.MessageID != 42 || !p.ReplyParameters.AllowSendingWithoutReply {
+			t.Errorf("reply_parameters = %+v", p.ReplyParameters)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":55}}`)
+	})
+	sent, err := c.SendMessage(context.Background(), 9, "answer", 42)
+	if err != nil || len(sent) != 1 || sent[0].MessageID != 55 {
+		t.Fatalf("sent=%+v err=%v", sent, err)
+	}
+}
+
+func TestSendRejectsMissingMessageID(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	})
+	if _, err := c.SendMessage(context.Background(), 1, "hi", 0); err == nil {
+		t.Fatal("accepted sendMessage response without an id")
 	}
 }
 
@@ -129,10 +180,10 @@ func TestRateLimitCancellationAndBound(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := c.SendMessage(ctx, 1, "hi"); !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
+	if _, err := c.SendMessage(ctx, 1, "hi", 0); !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
 		t.Fatalf("%v calls=%d", err, calls)
 	}
-	if err := c.SendMessage(context.Background(), 1, "hi"); err == nil || calls != 4 {
+	if _, err := c.SendMessage(context.Background(), 1, "hi", 0); err == nil || calls != 4 {
 		t.Fatalf("%v calls=%d", err, calls)
 	}
 }
@@ -147,7 +198,7 @@ func TestTransportErrorSanitizedAndNeverRetried(t *testing.T) {
 	c := New("secret-token")
 	b := &brokenTransport{}
 	c.http = &http.Client{Transport: b}
-	err := c.SendMessage(context.Background(), 1, "hi")
+	_, err := c.SendMessage(context.Background(), 1, "hi", 0)
 	if err == nil || strings.Contains(err.Error(), "secret-token") || b.calls != 1 {
 		t.Fatalf("%v calls=%d", err, b.calls)
 	}

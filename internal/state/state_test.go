@@ -21,6 +21,7 @@ func TestPersistence(t *testing.T) {
 		Offset:      42,
 		DefaultLane: "cake",
 		Sessions:    map[string]string{"cake": "session"},
+		ReplyIndex:  []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{
 			"cake": {
 				Pending: []Job{{UpdateIDs: []int64{43}, ChatID: 1, Project: "cake", Prompt: "hello"}},
@@ -28,7 +29,7 @@ func TestPersistence(t *testing.T) {
 			},
 			"other": {},
 		},
-		Outbox: []Reply{{ChatID: 1, Text: "reply"}},
+		Outbox: []Reply{{ChatID: 1, Text: "reply", ReplyToMessageID: 12, Project: "cake"}},
 	}
 	s.Data = want
 	if err := s.Save(); err != nil {
@@ -53,6 +54,62 @@ func TestPersistence(t *testing.T) {
 		if info.Mode().Perm() != mode {
 			t.Fatalf("%s mode %o, want %o", p, info.Mode().Perm(), mode)
 		}
+	}
+}
+
+func TestReplyIndexIsBoundedAndPersistent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(1); i <= ReplyIndexLimit+5; i++ {
+		s.Data.RecordReply(i, "p")
+	}
+	if len(s.Data.ReplyIndex) != ReplyIndexLimit {
+		t.Fatalf("index length = %d", len(s.Data.ReplyIndex))
+	}
+	if _, ok := s.Data.ReplyProject(5); ok {
+		t.Fatal("oldest entry was not evicted")
+	}
+	if project, ok := s.Data.ReplyProject(6); !ok || project != "p" {
+		t.Fatalf("first retained = %q %t", project, ok)
+	}
+	if project, ok := s.Data.ReplyProject(ReplyIndexLimit + 5); !ok || project != "p" {
+		t.Fatalf("newest = %q %t", project, ok)
+	}
+	// Refreshing an existing id moves it to the newest position.
+	s.Data.RecordReply(6, "other")
+	if project, ok := s.Data.ReplyProject(6); !ok || project != "other" {
+		t.Fatalf("refreshed = %q %t", project, ok)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if project, ok := s.Data.ReplyProject(ReplyIndexLimit + 5); !ok || project != "p" {
+		t.Fatalf("persisted newest = %q %t", project, ok)
+	}
+	if project, ok := s.Data.ReplyProject(6); !ok || project != "other" {
+		t.Fatalf("persisted refreshed = %q %t", project, ok)
+	}
+}
+
+func TestTrimReplyIndexDropsOldestFirst(t *testing.T) {
+	d := Data{ReplyIndex: make([]ReplyEntry, ReplyIndexLimit+3)}
+	for i := range d.ReplyIndex {
+		d.ReplyIndex[i] = ReplyEntry{MessageID: int64(i + 1), Project: "p"}
+	}
+	d.TrimReplyIndex()
+	if len(d.ReplyIndex) != ReplyIndexLimit || d.ReplyIndex[0].MessageID != 4 || d.ReplyIndex[len(d.ReplyIndex)-1].MessageID != int64(ReplyIndexLimit+3) {
+		t.Fatalf("trimmed index = %d entries, first=%d last=%d", len(d.ReplyIndex), d.ReplyIndex[0].MessageID, d.ReplyIndex[len(d.ReplyIndex)-1].MessageID)
 	}
 }
 

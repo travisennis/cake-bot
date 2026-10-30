@@ -21,14 +21,18 @@ type Chat struct {
 	Type string `json:"type"`
 }
 type Message struct {
-	MessageID int64  `json:"message_id"`
-	From      *User  `json:"from"`
-	Chat      Chat   `json:"chat"`
-	Text      string `json:"text"`
+	MessageID       int64    `json:"message_id"`
+	From            *User    `json:"from"`
+	Chat            Chat     `json:"chat"`
+	Text            string   `json:"text"`
+	ReplyToMessage  *Message `json:"reply_to_message,omitempty"`
+	MessageThreadID int64    `json:"message_thread_id,omitempty"`
+	IsTopicMessage  bool     `json:"is_topic_message,omitempty"`
 }
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID      int64    `json:"update_id"`
+	Message       *Message `json:"message"`
+	EditedMessage *Message `json:"edited_message,omitempty"`
 }
 
 // BotInfo is the subset of getMe used by the bridge and -check-bot.
@@ -56,6 +60,11 @@ type response struct {
 	Parameters struct {
 		RetryAfter int `json:"retry_after"`
 	} `json:"parameters"`
+}
+
+type replyParameters struct {
+	MessageID                int64 `json:"message_id"`
+	AllowSendingWithoutReply bool  `json:"allow_sending_without_reply"`
 }
 
 // apiError deliberately omits Telegram's arbitrary description and request URL.
@@ -124,24 +133,38 @@ func (c *Client) GetMe(ctx context.Context) (BotInfo, error) {
 	return info, nil
 }
 
-func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
+// SendMessage sends text in Telegram-sized chunks and returns the delivered
+// messages. replyToMessageID, when positive, threads the first and subsequent
+// chunks to that message.
+func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]Message, error) {
+	var sent []Message
 	for _, chunk := range Split(text) {
 		for attempt := 0; ; attempt++ {
-			_, err := c.call(ctx, "sendMessage", struct {
+			var reply *replyParameters
+			if replyToMessageID > 0 {
+				reply = &replyParameters{MessageID: replyToMessageID, AllowSendingWithoutReply: true}
+			}
+			result, err := c.call(ctx, "sendMessage", struct {
 				ChatID             int64  `json:"chat_id"`
 				Text               string `json:"text"`
 				LinkPreviewOptions struct {
 					IsDisabled bool `json:"is_disabled"`
 				} `json:"link_preview_options"`
+				ReplyParameters *replyParameters `json:"reply_parameters,omitempty"`
 			}{chatID, chunk, struct {
 				IsDisabled bool `json:"is_disabled"`
-			}{true}})
+			}{true}, reply})
 			if err == nil {
+				var message Message
+				if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
+					return sent, errors.New("invalid Telegram message response")
+				}
+				sent = append(sent, message)
 				break
 			}
 			var api *apiError
 			if !errors.As(err, &api) || api.code != 429 || attempt >= 2 || api.retryAfter < 0 || api.retryAfter > 60 {
-				return err
+				return sent, err
 			}
 			delay := time.Duration(api.retryAfter) * time.Second
 			if delay == 0 {
@@ -151,12 +174,12 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return sent, ctx.Err()
 			case <-timer.C:
 			}
 		}
 	}
-	return nil
+	return sent, nil
 }
 
 // Split divides text at Telegram's 4096 UTF-16 unit limit without breaking runes.
