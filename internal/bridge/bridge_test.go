@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -247,6 +248,12 @@ func replyUpdate(id, replyTo int64, text string) telegram.Update {
 	u.Message.ReplyToMessage = &telegram.Message{MessageID: replyTo}
 	return u
 }
+func editUpdate(id, messageID int64, text string) telegram.Update {
+	return telegram.Update{UpdateID: id, EditedMessage: &telegram.Message{MessageID: messageID, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
+}
+func disableCoalescing(b *Bridge) {
+	b.Config.Lanes.Coalesce = false
+}
 func assertNoCalls(t *testing.T, h *harness) {
 	t.Helper()
 	select {
@@ -289,7 +296,7 @@ func TestOwnerPrivateAuthorizationAndDuplicateUpdates(t *testing.T) {
 
 func TestPromptsAreSerialAndResumePersistedSession(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
 	if first.id != "" || first.prompt != "first" {
 		t.Fatalf("first call %+v", first)
@@ -297,6 +304,8 @@ func TestPromptsAreSerialAndResumePersistedSession(t *testing.T) {
 	if err := first.session("session-one"); err != nil {
 		t.Fatal(err)
 	}
+	h.tg.updates <- []telegram.Update{update(2, "second")}
+	h.sent(t, "Queued for p.")
 	assertNoCalls(t, h)
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	second := receive(t, h.r.calls)
@@ -313,8 +322,10 @@ func TestPromptsAreSerialAndResumePersistedSession(t *testing.T) {
 
 func TestCancelStopsActiveAndClearsQueuedPrompts(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "dependent")}
+	h.tg.updates <- []telegram.Update{update(1, "first")}
 	c := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "dependent")}
+	h.sent(t, "Queued for p.")
 	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
 	waitClosed(t, c.canceled)
 	h.sent(t, "Task stopped:")
@@ -385,8 +396,10 @@ func enableCompaction(comp *fakeCompactor) func(*Bridge) {
 func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
 	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
 	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
-	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "second")}
+	h.sent(t, "Queued for p.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	h.sent(t, "first result")
 
@@ -427,8 +440,10 @@ func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
 func TestCompactionFailureWarnsAndUnblocksNextPrompt(t *testing.T) {
 	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
 	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
-	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "second")}
+	h.sent(t, "Queued for p.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	c := receive(t, comp.calls)
 	c.finish <- compact.Result{ExitCode: 1, Stderr: "checkpoint unavailable"}
@@ -460,8 +475,10 @@ func TestCompactionSkippedAfterFailedTurn(t *testing.T) {
 func TestCancelStopsCompactionAndClearsQueue(t *testing.T) {
 	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
 	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
-	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "dependent")}
+	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "dependent")}
+	h.sent(t, "Queued for p.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	c := receive(t, comp.calls)
 	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
@@ -555,6 +572,7 @@ func TestFatalSaveFailureWaitsForRunnerCleanup(t *testing.T) {
 func TestSchedulerCapsConcurrentRunsAndSerializesLanes(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, func(b *Bridge) {
 		b.Config.Lanes.MaxConcurrent = 2
+		b.Config.Lanes.Coalesce = false
 	})
 	h.tg.updates <- []telegram.Update{
 		update(1, "/project a"),
@@ -588,7 +606,7 @@ func TestSchedulerCapsConcurrentRunsAndSerializesLanes(t *testing.T) {
 }
 
 func TestReadyLanesAreScheduledRoundRobin(t *testing.T) {
-	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, disableCoalescing)
 	h.tg.updates <- []telegram.Update{
 		update(1, "/project a"),
 		update(2, "a1"),
@@ -623,7 +641,7 @@ func TestReadyLanesAreScheduledRoundRobin(t *testing.T) {
 }
 
 func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
-	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, disableCoalescing)
 	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
 	a1 := receive(t, h.r.calls)
 	if a1.prompt != "a1" {
@@ -886,8 +904,10 @@ func TestStatusAndQueueReportEveryLane(t *testing.T) {
 
 func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "p1"), update(2, "p2")}
+	h.tg.updates <- []telegram.Update{update(1, "p1")}
 	p1 := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "p2")}
+	h.sent(t, "Queued for p.")
 	p1.finish <- runner.Result{Err: errors.New("boom")}
 	h.sent(t, "Project p is held")
 	assertNoCalls(t, h)
@@ -913,7 +933,7 @@ func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
 }
 
 func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
-	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, disableCoalescing)
 	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
 	a1 := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(4, "/project b"), update(5, "b1")}
@@ -1028,8 +1048,10 @@ func TestCancelAllExplicitAlias(t *testing.T) {
 
 func TestShutdownLeavesActiveJobForRestartRecovery(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "task"), update(2, "dependent")}
+	h.tg.updates <- []telegram.Update{update(1, "task")}
 	receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "dependent")}
+	h.sent(t, "Queued for p.")
 	h.cancel()
 	waitClosed(t, h.done)
 	if h.err != nil {
@@ -1038,5 +1060,239 @@ func TestShutdownLeavesActiveJobForRestartRecovery(t *testing.T) {
 	lane := h.b.Store.Data.Lanes["p"]
 	if lane.Active == nil || lane.Active.Prompt != "task" || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" {
 		t.Fatalf("shutdown state = %#v", lane)
+	}
+}
+
+func TestCoalescesConsecutiveQueuedMessagesIntoOneTurn(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second"), update(3, "third")}
+	c := receive(t, h.r.calls)
+	for _, want := range []string{
+		"The following 3 messages were sent in order.",
+		"later messages override earlier messages on conflict",
+		"1. first",
+		"2. second",
+		"3. third",
+	} {
+		if !strings.Contains(c.prompt, want) {
+			t.Fatalf("coalesced prompt %q missing %q", c.prompt, want)
+		}
+	}
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active == nil || !reflect.DeepEqual(lane.Active.SourceMessageIDs, []int64{1, 2, 3}) || lane.Active.ReplyToMessageID != 3 {
+		t.Fatalf("active coalesced job = %#v", lane.Active)
+	}
+	assertNoCalls(t, h)
+	c.finish <- runner.Result{Text: "all done"}
+	final := h.delivered(t, "all done")
+	if final.ReplyToMessageID != 3 {
+		t.Fatalf("final reply_to = %d, want last source 3", final.ReplyToMessageID)
+	}
+	if !strings.Contains(final.Text, "Handled 3 queued messages as one turn.") {
+		t.Fatalf("final text = %q", final.Text)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCoalescingStopsAtQueuedCommand(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "/new"), update(3, "second")}
+	first := receive(t, h.r.calls)
+	if first.prompt != "first" {
+		t.Fatalf("first prompt = %q", first.prompt)
+	}
+	h.sent(t, "Queued /new for p")
+	assertNoCalls(t, h)
+	first.finish <- runner.Result{Text: "first done"}
+	h.sent(t, "Started a fresh conversation in p.")
+	second := receive(t, h.r.calls)
+	if second.prompt != "second" || second.id != "" {
+		t.Fatalf("second call = %+v", second)
+	}
+	second.finish <- runner.Result{Text: "second done"}
+	h.sent(t, "second done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCoalescedGroupRespectsPendingCap(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.Config.Lanes.MaxPendingPerProject = 2
+	})
+	h.tg.updates <- []telegram.Update{update(1, "active")}
+	active := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "one"), update(3, "two")}
+	h.sent(t, "Queued for p.")
+	h.tg.updates <- []telegram.Update{update(4, "over cap")}
+	h.sent(t, "full (2 messages)")
+	h.offset(t, 5)
+
+	active.finish <- runner.Result{Text: "active done"}
+	c := receive(t, h.r.calls)
+	if strings.Contains(c.prompt, "over cap") || !strings.Contains(c.prompt, "1. one") || !strings.Contains(c.prompt, "2. two") {
+		t.Fatalf("coalesced prompt = %q", c.prompt)
+	}
+	if lane := h.b.Store.Data.Lanes["p"]; len(lane.Pending) != 0 || lane.Active == nil || !reflect.DeepEqual(lane.Active.SourceMessageIDs, []int64{2, 3}) {
+		t.Fatalf("lane = %#v", lane)
+	}
+	c.finish <- runner.Result{Text: "group done"}
+	h.sent(t, "group done")
+	assertNoCalls(t, h)
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditQueuedMessageUpdatesCoalescedPrompt(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "active")}
+	active := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "first"), update(3, "second")}
+	h.sent(t, "Queued for p.")
+	h.tg.updates <- []telegram.Update{editUpdate(4, 2, "corrected")}
+	h.sent(t, "Updated the queued message for p.")
+	if lane := h.b.Store.Data.Lanes["p"]; len(lane.Pending) != 2 || lane.Pending[0].Prompt != "corrected" {
+		t.Fatalf("queued jobs after edit = %#v", lane.Pending)
+	}
+
+	active.finish <- runner.Result{Text: "active done"}
+	c := receive(t, h.r.calls)
+	if !strings.Contains(c.prompt, "1. corrected") || !strings.Contains(c.prompt, "2. second") || strings.Contains(c.prompt, "first") {
+		t.Fatalf("coalesced prompt = %q", c.prompt)
+	}
+	c.finish <- runner.Result{Text: "corrected done"}
+	h.sent(t, "corrected done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditActiveMessageQueuesNewTask(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "original")}
+	active := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{editUpdate(2, 1, "revised")}
+	h.sent(t, "Queued edited message for p.")
+	if lane := h.b.Store.Data.Lanes["p"]; lane.Active == nil || lane.Active.Prompt != "original" || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "revised" {
+		t.Fatalf("lane after active edit = %#v", lane)
+	}
+
+	active.finish <- runner.Result{Text: "original done"}
+	next := receive(t, h.r.calls)
+	if next.prompt != "revised" {
+		t.Fatalf("next prompt = %q", next.prompt)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditPartOfActiveCoalescedJobQueuesNewTask(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	active := receive(t, h.r.calls)
+	if !strings.Contains(active.prompt, "1. first") || !strings.Contains(active.prompt, "2. second") {
+		t.Fatalf("active prompt = %q", active.prompt)
+	}
+	h.tg.updates <- []telegram.Update{editUpdate(3, 1, "revised first")}
+	h.sent(t, "Queued edited message for p.")
+	active.finish <- runner.Result{Text: "group done"}
+	next := receive(t, h.r.calls)
+	if next.prompt != "revised first" {
+		t.Fatalf("edited active part ran as %q", next.prompt)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	p1 := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "p2")}
+	h.sent(t, "Queued for p.")
+	p1.finish <- runner.Result{Err: errors.New("boom")}
+	h.sent(t, "Use /continue p")
+	assertNoCalls(t, h)
+	if lane := h.b.Store.Data.Lanes["p"]; !lane.Held || len(lane.Pending) != 1 {
+		t.Fatalf("held lane = %#v", lane)
+	}
+
+	h.tg.updates <- []telegram.Update{update(3, "/continue")}
+	h.sent(t, "Project p resumed.")
+	p2 := receive(t, h.r.calls)
+	if p2.prompt != "p2" {
+		t.Fatalf("continued prompt = %q", p2.prompt)
+	}
+	p2.finish <- runner.Result{Text: "p2 done"}
+	h.sent(t, "p2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestRestartHoldCanContinueWithoutReplayingActiveJob(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.DefaultLane = "p"
+		d.Lanes = map[string]*state.Lane{
+			"p": {
+				Active:  &state.Job{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "p", Prompt: "interrupted"},
+				Pending: []state.Job{{UpdateIDs: []int64{2}, ChatID: testOwner, Project: "p", Prompt: "dependent"}},
+			},
+		}
+	}, "", nil)
+	h.sent(t, "restarted during your previous task")
+	h.tg.updates <- []telegram.Update{update(3, "/continue")}
+	h.sent(t, "Project p resumed.")
+	c := receive(t, h.r.calls)
+	if c.prompt != "dependent" {
+		t.Fatalf("continued prompt = %q", c.prompt)
+	}
+	c.finish <- runner.Result{Text: "dependent done"}
+	h.sent(t, "dependent done")
+	h.stop(t)
+	assertNoCalls(t, h)
+}
+
+func TestCoalesceDisabledRunsEachMessageSeparately(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, disableCoalescing)
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	first := receive(t, h.r.calls)
+	if first.prompt != "first" {
+		t.Fatalf("first prompt = %q", first.prompt)
+	}
+	assertNoCalls(t, h)
+	first.finish <- runner.Result{Text: "first done"}
+	firstReply := h.delivered(t, "first done")
+	if firstReply.ReplyToMessageID != 1 {
+		t.Fatalf("first reply_to = %d", firstReply.ReplyToMessageID)
+	}
+	second := receive(t, h.r.calls)
+	if second.prompt != "second" {
+		t.Fatalf("second prompt = %q", second.prompt)
+	}
+	second.finish <- runner.Result{Text: "second done"}
+	secondReply := h.delivered(t, "second done")
+	if secondReply.ReplyToMessageID != 2 || strings.Contains(secondReply.Text, "Handled") {
+		t.Fatalf("second reply = %#v", secondReply)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
 	}
 }

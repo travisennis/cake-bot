@@ -33,7 +33,7 @@ func TestGetUpdates(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			t.Error(err)
 		}
-		if r.URL.Path != "/botsecret-token/getUpdates" || p.Offset != 42 || p.Timeout != 30 || len(p.AllowedUpdates) != 1 {
+		if r.URL.Path != "/botsecret-token/getUpdates" || p.Offset != 42 || p.Timeout != 30 || len(p.AllowedUpdates) != 2 || p.AllowedUpdates[0] != "message" || p.AllowedUpdates[1] != "edited_message" {
 			t.Errorf("request: %s %+v", r.URL.Path, p)
 		}
 		fmt.Fprint(w, `{"ok":true,"result":[{"update_id":43,"message":{"message_id":2,"from":{"id":7},"chat":{"id":8,"type":"private"},"text":"hello"}}]}`)
@@ -52,7 +52,7 @@ func TestGetUpdatesRoutingMetadata(t *testing.T) {
 	if err != nil || len(u) != 1 || u[0].Message == nil || u[0].Message.ReplyToMessage == nil {
 		t.Fatalf("%+v %v", u, err)
 	}
-	if u[0].Message.ReplyToMessage.MessageID != 9 || u[0].Message.MessageThreadID != 12 || !u[0].Message.IsTopicMessage || u[0].EditedMessage == nil {
+	if u[0].Message.ReplyToMessage.MessageID != 9 || u[0].Message.MessageThreadID != 12 || !u[0].Message.IsTopicMessage || u[0].EditedMessage == nil || u[0].EditedMessage.MessageID != 3 {
 		t.Fatalf("%+v", u[0])
 	}
 }

@@ -24,8 +24,8 @@ func TestPersistence(t *testing.T) {
 		ReplyIndex:  []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{
 			"cake": {
-				Pending: []Job{{UpdateIDs: []int64{43}, ChatID: 1, Project: "cake", Prompt: "hello"}},
-				Active:  &Job{UpdateIDs: []int64{41}, ChatID: 1, Project: "cake", Prompt: "active"},
+				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello"}},
+				Active:  &Job{UpdateIDs: []int64{41}, SourceMessageIDs: []int64{7}, ChatID: 1, Project: "cake", Prompt: "active"},
 			},
 			"other": {},
 		},
@@ -134,7 +134,7 @@ func TestMigrateLanesLegacyState(t *testing.T) {
 	if cake == nil || len(cake.Pending) != 2 || cake.Active == nil {
 		t.Fatalf("cake lane = %#v", cake)
 	}
-	if got := cake.Pending[0]; !reflect.DeepEqual(got.UpdateIDs, []int64{43}) || got.UpdateID != 0 || got.ReplyToMessageID != 8 {
+	if got := cake.Pending[0]; !reflect.DeepEqual(got.UpdateIDs, []int64{43}) || got.UpdateID != 0 || got.ReplyToMessageID != 8 || !reflect.DeepEqual(got.SourceMessageIDs, []int64{8}) {
 		t.Fatalf("first job = %#v", got)
 	}
 	if got := cake.Pending[1]; !reflect.DeepEqual(got.UpdateIDs, []int64{45}) || got.Project != "cake" {

@@ -109,7 +109,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 		Offset         int64    `json:"offset"`
 		Timeout        int      `json:"timeout"`
 		AllowedUpdates []string `json:"allowed_updates"`
-	}{offset, 30, []string{"message"}})
+	}{offset, 30, []string{"message", "edited_message"}})
 	if err != nil {
 		return nil, err
 	}

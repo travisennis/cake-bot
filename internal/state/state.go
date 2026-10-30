@@ -15,6 +15,7 @@ import (
 type Job struct {
 	UpdateIDs        []int64 `json:"update_ids,omitempty"`
 	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
+	SourceMessageIDs []int64 `json:"source_message_ids,omitempty"`
 	ChatID           int64   `json:"chat_id"`
 	Project          string  `json:"project"`
 	Prompt           string  `json:"prompt"`
@@ -361,5 +362,8 @@ func normalizeJob(j Job) Job {
 		j.UpdateIDs = []int64{j.UpdateID}
 	}
 	j.UpdateID = 0
+	if len(j.SourceMessageIDs) == 0 && j.ReplyToMessageID != 0 {
+		j.SourceMessageIDs = []int64{j.ReplyToMessageID}
+	}
 	return j
 }

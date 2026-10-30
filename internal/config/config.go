@@ -27,7 +27,7 @@ type Routing struct {
 	Prefix bool `json:"prefix"`
 }
 
-// Lanes configures per-project scheduling. Coalesce is reserved for task 005.
+// Lanes configures per-project scheduling and message coalescing.
 type Lanes struct {
 	MaxConcurrent        int  `json:"max_concurrent"`
 	MaxPendingPerProject int  `json:"max_pending_per_project"`
