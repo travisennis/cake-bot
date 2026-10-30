@@ -17,6 +17,14 @@ type Config struct {
 	CakeBinary     string            `json:"cake_binary"`
 	StatePath      string            `json:"state_path"`
 	Compaction     Compaction        `json:"compaction"`
+	Lanes          Lanes             `json:"lanes"`
+}
+
+// Lanes configures per-project scheduling. Coalesce is reserved for task 005.
+type Lanes struct {
+	MaxConcurrent        int  `json:"max_concurrent"`
+	MaxPendingPerProject int  `json:"max_pending_per_project"`
+	Coalesce             bool `json:"coalesce"`
 }
 
 // Compaction configures the optional post-turn cake-compact invocation.
@@ -28,7 +36,7 @@ type Compaction struct {
 }
 
 func Load(path string) (Config, error) {
-	var c Config
+	c := Config{Lanes: Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}}
 	f, err := os.Open(path)
 	if err != nil {
 		return c, err
@@ -96,6 +104,12 @@ func Load(path string) (Config, error) {
 	}
 	if c.Compaction.KeepTokens < 0 {
 		return c, errors.New("compaction.keep_tokens must not be negative")
+	}
+	if c.Lanes.MaxConcurrent < 1 {
+		return c, errors.New("lanes.max_concurrent must be at least 1")
+	}
+	if c.Lanes.MaxPendingPerProject < 1 {
+		return c, errors.New("lanes.max_pending_per_project must be at least 1")
 	}
 	return c, nil
 }

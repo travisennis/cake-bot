@@ -13,10 +13,30 @@ import (
 )
 
 type Job struct {
-	UpdateID int64  `json:"update_id"`
-	ChatID   int64  `json:"chat_id"`
-	Project  string `json:"project"`
-	Prompt   string `json:"prompt"`
+	UpdateIDs        []int64 `json:"update_ids,omitempty"`
+	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
+	ChatID           int64   `json:"chat_id"`
+	Project          string  `json:"project"`
+	Prompt           string  `json:"prompt"`
+	ReplyToMessageID int64   `json:"reply_to_message_id,omitempty"`
+	Kind             string  `json:"kind,omitempty"`
+}
+
+// JobNew is a queued /new command. An empty Kind is an ordinary task.
+const JobNew = "new"
+
+func (j Job) Label() string {
+	if j.Kind == JobNew {
+		return "/new"
+	}
+	return j.Prompt
+}
+
+type Lane struct {
+	Pending    []Job `json:"pending,omitempty"`
+	Active     *Job  `json:"active,omitempty"`
+	Compacting bool  `json:"compacting,omitempty"`
+	Held       bool  `json:"held,omitempty"`
 }
 
 type Reply struct {
@@ -30,11 +50,15 @@ type Data struct {
 	PendingDelivery *Reply            `json:"pending_delivery,omitempty"`
 	FailedReplies   []Reply           `json:"failed_replies,omitempty"`
 	Offset          int64             `json:"offset"`
-	Project         string            `json:"project"`
+	DefaultLane     string            `json:"default_lane,omitempty"`
 	Sessions        map[string]string `json:"sessions"`
-	Queue           []Job             `json:"queue"`
-	Active          *Job              `json:"active"`
+	Lanes           map[string]*Lane  `json:"lanes,omitempty"`
 	Outbox          []Reply           `json:"outbox"`
+
+	// Legacy global queue fields, read once and cleared by MigrateLanes.
+	Project string `json:"project,omitempty"`
+	Queue   []Job  `json:"queue,omitempty"`
+	Active  *Job   `json:"active,omitempty"`
 }
 
 // Store is used by a single event loop. Close releases its exclusive process lock.
@@ -175,4 +199,119 @@ func (s *Store) Close() error {
 	err := s.lock.Close()
 	s.lock = nil
 	return err
+}
+
+// MigrateLanes moves the one-version legacy global queue into per-project
+// lanes. It also creates missing lanes for newly configured projects and fails
+// closed when a saved lane or job references a removed project.
+func MigrateLanes(d *Data, projects []string, defaultProject string) error {
+	configured := make(map[string]bool, len(projects))
+	for _, name := range projects {
+		configured[name] = true
+	}
+	if len(configured) == 0 {
+		return errors.New("configure at least one project lane")
+	}
+	if d.Lanes == nil {
+		d.Lanes = make(map[string]*Lane)
+	}
+	for name := range d.Lanes {
+		if !configured[name] {
+			return fmt.Errorf("saved lane %q is no longer configured", name)
+		}
+	}
+	defaultLane := d.DefaultLane
+	if d.Project != "" {
+		if defaultLane != "" && defaultLane != d.Project {
+			return errors.New("state has conflicting default projects")
+		}
+		if defaultLane == "" {
+			defaultLane = d.Project
+		}
+	}
+	if defaultLane == "" {
+		defaultLane = defaultProject
+	}
+	if !configured[defaultLane] {
+		return fmt.Errorf("saved default project %q is no longer configured", defaultLane)
+	}
+	d.DefaultLane = defaultLane
+	for _, name := range projects {
+		if d.Lanes[name] == nil {
+			d.Lanes[name] = &Lane{}
+		}
+	}
+
+	legacyDefault := d.Project
+	if legacyDefault == "" {
+		legacyDefault = d.DefaultLane
+	}
+	for _, old := range d.Queue {
+		job := normalizeJob(old)
+		if job.Project == "" {
+			job.Project = legacyDefault
+		}
+		if !configured[job.Project] {
+			return fmt.Errorf("queued project %q is no longer configured", job.Project)
+		}
+		lane := d.Lanes[job.Project]
+		lane.Pending = append(lane.Pending, job)
+	}
+	d.Queue = nil
+	if d.Active != nil {
+		job := normalizeJob(*d.Active)
+		if job.Project == "" {
+			job.Project = legacyDefault
+		}
+		if !configured[job.Project] {
+			return fmt.Errorf("active project %q is no longer configured", job.Project)
+		}
+		lane := d.Lanes[job.Project]
+		if lane.Active != nil {
+			return fmt.Errorf("lane %q has more than one active job", job.Project)
+		}
+		lane.Active = &job
+		d.Active = nil
+	}
+	d.Project = ""
+	for name, lane := range d.Lanes {
+		for i := range lane.Pending {
+			job := normalizeJob(lane.Pending[i])
+			if job.Project == "" {
+				job.Project = name
+			}
+			if job.Project != name {
+				return fmt.Errorf("lane %q contains a job for project %q", name, job.Project)
+			}
+			if job.Kind != "" && job.Kind != JobNew {
+				return fmt.Errorf("lane %q contains unsupported job kind %q", name, job.Kind)
+			}
+			lane.Pending[i] = job
+		}
+		if lane.Active != nil {
+			job := normalizeJob(*lane.Active)
+			if job.Project == "" {
+				job.Project = name
+			}
+			if job.Project != name {
+				return fmt.Errorf("lane %q has an active job for project %q", name, job.Project)
+			}
+			if job.Kind != "" {
+				return fmt.Errorf("lane %q has an unsupported active job kind %q", name, job.Kind)
+			}
+			lane.Active = &job
+		}
+		if lane.Compacting && lane.Active == nil {
+			return fmt.Errorf("lane %q is compacting without an active job", name)
+		}
+	}
+	return nil
+}
+
+func normalizeJob(j Job) Job {
+	if len(j.UpdateIDs) == 0 && j.UpdateID != 0 {
+		j.UpdateIDs = []int64{j.UpdateID}
+	}
+	j.UpdateID = 0
+	return j
 }

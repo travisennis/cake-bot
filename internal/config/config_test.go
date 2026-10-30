@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +11,7 @@ import (
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	base := Config{OwnerID: 123, Projects: map[string]string{"test": dir}, DefaultProject: "test", StatePath: filepath.Join(dir, "state.json")}
+	base := Config{OwnerID: 123, Projects: map[string]string{"test": dir}, DefaultProject: "test", StatePath: filepath.Join(dir, "state.json"), Lanes: Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}}
 	for _, tc := range []struct {
 		name   string
 		change func(*Config)
@@ -23,6 +24,8 @@ func TestLoad(t *testing.T) {
 		{"absolute state", func(c *Config) { c.StatePath = "relative" }, true},
 		{"compaction threshold range", func(c *Config) { c.Compaction.ThresholdPercent = 101 }, true},
 		{"compaction keep nonnegative", func(c *Config) { c.Compaction.KeepTokens = -1 }, true},
+		{"lane concurrency positive", func(c *Config) { c.Lanes.MaxConcurrent = 0 }, true},
+		{"lane pending positive", func(c *Config) { c.Lanes.MaxPendingPerProject = 0 }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := base
@@ -39,6 +42,36 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadLaneDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	base := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q`, dir, filepath.Join(dir, "state.json"))
+	for _, tc := range []struct {
+		name     string
+		extra    string
+		max      int
+		pending  int
+		coalesce bool
+	}{
+		{"omitted", "}", 1, 20, true},
+		{"empty object", `,"lanes":{}}`, 1, 20, true},
+		{"explicit", `,"lanes":{"max_concurrent":3,"max_pending_per_project":5,"coalesce":false}}`, 3, 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(base+tc.extra), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Lanes.MaxConcurrent != tc.max || c.Lanes.MaxPendingPerProject != tc.pending || c.Lanes.Coalesce != tc.coalesce {
+				t.Fatalf("lanes = %+v, want max=%d pending=%d coalesce=%t", c.Lanes, tc.max, tc.pending, tc.coalesce)
+			}
+		})
+	}
+}
+
 func TestLoadCompactionDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -47,6 +80,7 @@ func TestLoadCompactionDefaults(t *testing.T) {
 		Projects:       map[string]string{"test": dir},
 		DefaultProject: "test",
 		StatePath:      filepath.Join(dir, "state.json"),
+		Lanes:          Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 	})
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)

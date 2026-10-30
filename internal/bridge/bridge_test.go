@@ -118,6 +118,7 @@ type harness struct {
 	done   chan struct{}
 	err    error
 	path   string
+	dirs   map[string]string
 }
 
 func newHarness(t *testing.T, initial func(*state.Data), failText string, gate <-chan struct{}) *harness {
@@ -127,6 +128,11 @@ func newHarness(t *testing.T, initial func(*state.Data), failText string, gate <
 
 func newHarnessConfigured(t *testing.T, initial func(*state.Data), failText string, gate <-chan struct{}, configure func(*Bridge)) *harness {
 	t.Helper()
+	return newHarnessProjects(t, []string{"p"}, initial, failText, gate, configure)
+}
+
+func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Data), failText string, gate <-chan struct{}, configure func(*Bridge)) *harness {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
 	s, err := state.Open(path)
 	if err != nil {
@@ -135,10 +141,14 @@ func newHarnessConfigured(t *testing.T, initial func(*state.Data), failText stri
 	if initial != nil {
 		initial(&s.Data)
 	}
+	dirs := make(map[string]string, len(projects))
+	for _, name := range projects {
+		dirs[name] = t.TempDir()
+	}
 	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), failText: failText}
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
-	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{})}
-	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: "p", Projects: map[string]string{"p": t.TempDir()}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
+	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
+	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: projects[0], Projects: dirs, Lanes: config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
 	if configure != nil {
 		configure(h.b)
 	}
@@ -186,8 +196,24 @@ func (h *harness) sent(t *testing.T, want string) {
 		}
 	}
 }
+func (h *harness) sentAll(t *testing.T, wants ...string) string {
+	t.Helper()
+	for {
+		text := receive(t, h.tg.sent)
+		matched := true
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return text
+		}
+	}
+}
 func update(id int64, text string) telegram.Update {
-	return telegram.Update{UpdateID: id, Message: &telegram.Message{From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
+	return telegram.Update{UpdateID: id, Message: &telegram.Message{MessageID: id, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
 }
 func assertNoCalls(t *testing.T, h *harness) {
 	t.Helper()
@@ -262,7 +288,8 @@ func TestCancelStopsActiveAndClearsQueuedPrompts(t *testing.T) {
 	h.sent(t, "Task stopped:")
 	h.stop(t)
 	assertNoCalls(t, h)
-	if len(h.b.Store.Data.Queue) != 0 || h.b.Store.Data.Active != nil {
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active != nil || len(lane.Pending) != 0 {
 		t.Fatal("canceled work remains active or queued")
 	}
 }
@@ -277,8 +304,9 @@ func TestRestartNeverReplaysInterruptedWork(t *testing.T) {
 	h.sent(t, "restarted during your previous task")
 	h.stop(t)
 	assertNoCalls(t, h)
-	if h.b.Store.Data.Active != nil || len(h.b.Store.Data.Queue) != 0 || h.b.Store.Data.Sessions["p"] != "saved" {
-		t.Fatal("restart recovery state incorrect")
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active != nil || !lane.Held || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" || h.b.Store.Data.Sessions["p"] != "saved" {
+		t.Fatalf("restart recovery state incorrect: %#v", h.b.Store.Data)
 	}
 }
 
@@ -295,7 +323,7 @@ func TestDeliveryFailureRequiresRetryWithoutRerunningCake(t *testing.T) {
 		found := false
 		for !found {
 			text := receive(t, h.tg.sent)
-			if strings.HasPrefix(text, "Idle\n") {
+			if strings.HasPrefix(text, "Lanes:\n") {
 				found = true
 				if strings.Contains(text, "Failed or uncertain replies: 1") {
 					goto failed
@@ -340,7 +368,7 @@ func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
 	assertNoCalls(t, h)
 
 	h.tg.updates <- []telegram.Update{update(3, "/status")}
-	h.sent(t, "Compacting context in p")
+	h.sent(t, "p: compacting")
 
 	c.finish <- compact.Result{ExitCode: 0, Document: &compact.Document{
 		Compacted:       true,
@@ -409,7 +437,8 @@ func TestCancelStopsCompactionAndClearsQueue(t *testing.T) {
 	h.sent(t, "Cancellation requested")
 	h.stop(t)
 	assertNoCalls(t, h)
-	if h.b.Store.Data.Active != nil || len(h.b.Store.Data.Queue) != 0 {
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active != nil || len(lane.Pending) != 0 {
 		t.Fatal("canceled compaction remains active or queued")
 	}
 }
@@ -488,5 +517,336 @@ func TestFatalSaveFailureWaitsForRunnerCleanup(t *testing.T) {
 	waitClosed(t, h.done)
 	if h.err == nil {
 		t.Fatal("expected persistence failure")
+	}
+}
+
+func TestSchedulerCapsConcurrentRunsAndSerializesLanes(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, func(b *Bridge) {
+		b.Config.Lanes.MaxConcurrent = 2
+	})
+	h.tg.updates <- []telegram.Update{
+		update(1, "/project a"),
+		update(2, "a1"),
+		update(3, "a2"),
+		update(4, "/project b"),
+		update(5, "b1"),
+	}
+	first := receive(t, h.r.calls)
+	second := receive(t, h.r.calls)
+	calls := map[string]*runCall{first.prompt: first, second.prompt: second}
+	if calls["a1"] == nil || calls["b1"] == nil || calls["a2"] != nil {
+		t.Fatalf("initial runs = %q and %q", first.prompt, second.prompt)
+	}
+	assertNoCalls(t, h)
+
+	calls["a1"].finish <- runner.Result{Text: "a1 done"}
+	h.sent(t, "a1 done")
+	a2 := receive(t, h.r.calls)
+	if a2.prompt != "a2" || a2.dir != h.dirs["a"] {
+		t.Fatalf("third run = %+v", a2)
+	}
+	calls["b1"].finish <- runner.Result{Text: "b1 done"}
+	h.sent(t, "b1 done")
+	a2.finish <- runner.Result{Text: "a2 done"}
+	h.sent(t, "a2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestReadyLanesAreScheduledRoundRobin(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{
+		update(1, "/project a"),
+		update(2, "a1"),
+		update(3, "a2"),
+		update(4, "/project b"),
+		update(5, "b1"),
+	}
+	first := receive(t, h.r.calls)
+	if first.prompt != "a1" {
+		t.Fatalf("first = %q", first.prompt)
+	}
+	first.finish <- runner.Result{Text: "a1 done"}
+	h.sent(t, "a1 done")
+
+	second := receive(t, h.r.calls)
+	if second.prompt != "b1" {
+		t.Fatalf("second = %q, want b1 before a2", second.prompt)
+	}
+	second.finish <- runner.Result{Text: "b1 done"}
+	h.sent(t, "b1 done")
+
+	third := receive(t, h.r.calls)
+	if third.prompt != "a2" {
+		t.Fatalf("third = %q", third.prompt)
+	}
+	third.finish <- runner.Result{Text: "a2 done"}
+	h.sent(t, "a2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
+	a1 := receive(t, h.r.calls)
+	if a1.prompt != "a1" {
+		t.Fatalf("first = %q", a1.prompt)
+	}
+	h.tg.updates <- []telegram.Update{update(4, "/project b")}
+	h.sent(t, "Default project set to")
+	h.tg.updates <- []telegram.Update{update(5, "b1")}
+	h.sent(t, "Queued for b.")
+	h.tg.updates <- []telegram.Update{update(6, "/status")}
+	h.sentAll(t, "Default project: b", "a: active, 1 pending", "b: 1 pending")
+	assertNoCalls(t, h)
+	a1.finish <- runner.Result{Text: "a1 done"}
+	h.sent(t, "a1 done")
+	b1 := receive(t, h.r.calls)
+	if b1.prompt != "b1" {
+		t.Fatalf("second = %q", b1.prompt)
+	}
+	b1.finish <- runner.Result{Text: "b1 done"}
+	h.sent(t, "b1 done")
+	a2 := receive(t, h.r.calls)
+	if a2.prompt != "a2" {
+		t.Fatalf("third = %q", a2.prompt)
+	}
+	a2.finish <- runner.Result{Text: "a2 done"}
+	h.sent(t, "a2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
+		d.Sessions["a"] = "old-a"
+		d.Sessions["b"] = "old-b"
+	}, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1")}
+	a1 := receive(t, h.r.calls)
+	if a1.id != "old-a" {
+		t.Fatalf("a1 id = %q", a1.id)
+	}
+
+	h.tg.updates <- []telegram.Update{update(3, "/new a"), update(4, "a2")}
+	h.sent(t, "Queued /new for a")
+	h.tg.updates <- []telegram.Update{update(5, "/queue")}
+	h.sentAll(t, "a: 2 pending, next: /new")
+
+	h.tg.updates <- []telegram.Update{update(6, "/new b")}
+	h.sent(t, "Started a fresh conversation in b.")
+	h.tg.updates <- []telegram.Update{update(7, "/queue")}
+	h.sentAll(t, "b: 0 pending")
+
+	a1.finish <- runner.Result{Text: "a1 done"}
+	h.sent(t, "a1 done")
+	h.sent(t, "Started a fresh conversation in a.")
+	a2 := receive(t, h.r.calls)
+	if a2.prompt != "a2" || a2.id != "" {
+		t.Fatalf("a2 call = %+v, want empty session after /new barrier", a2)
+	}
+	a2.finish <- runner.Result{Text: "a2 done"}
+	h.sent(t, "a2 done")
+
+	h.tg.updates <- []telegram.Update{update(8, "/project b"), update(9, "b task")}
+	b := receive(t, h.r.calls)
+	if b.prompt != "b task" || b.id != "" {
+		t.Fatalf("b call = %+v, want empty session after /new b", b)
+	}
+	b.finish <- runner.Result{Text: "b done"}
+	h.sent(t, "b done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStatusAndQueueReportEveryLane(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b", "c"}, func(d *state.Data) {
+		d.Lanes = map[string]*state.Lane{
+			"c": {
+				Held:    true,
+				Pending: []state.Job{{UpdateIDs: []int64{90}, ChatID: testOwner, Project: "c", Prompt: "held task"}},
+			},
+		}
+	}, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a task")}
+	a := receive(t, h.r.calls)
+	if a.prompt != "a task" {
+		t.Fatalf("first = %q", a.prompt)
+	}
+	h.tg.updates <- []telegram.Update{update(3, "/project b"), update(4, "b task")}
+	h.sent(t, "Queued for b.")
+	h.tg.updates <- []telegram.Update{update(5, "/status")}
+	h.sentAll(t, "a: active", "b: 1 pending", "c: held, 1 pending")
+	h.tg.updates <- []telegram.Update{update(6, "/queue")}
+	h.sentAll(t, "b: 1 pending, next: b task", "c: 1 pending, next: held task")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p1"), update(2, "p2")}
+	p1 := receive(t, h.r.calls)
+	p1.finish <- runner.Result{Err: errors.New("boom")}
+	h.sent(t, "Project p is held")
+	assertNoCalls(t, h)
+	h.tg.updates <- []telegram.Update{update(3, "/status")}
+	h.sentAll(t, "p: held, 1 pending")
+	h.tg.updates <- []telegram.Update{update(4, "/queue")}
+	h.sentAll(t, "p: 1 pending, next: p2")
+	h.tg.updates <- []telegram.Update{update(5, "/cancel p")}
+	h.sent(t, "No active task in p")
+	h.tg.updates <- []telegram.Update{update(6, "/queue")}
+	h.sentAll(t, "p: 0 pending")
+	h.tg.updates <- []telegram.Update{update(7, "p3")}
+	p3 := receive(t, h.r.calls)
+	if p3.prompt != "p3" {
+		t.Fatalf("after cancel = %q", p3.prompt)
+	}
+	p3.finish <- runner.Result{Text: "p3 done"}
+	h.sent(t, "p3 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
+	a1 := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(4, "/project b"), update(5, "b1")}
+	h.sent(t, "Queued for b.")
+	h.tg.updates <- []telegram.Update{update(6, "/cancel b")}
+	h.sent(t, "No active task in b")
+	h.tg.updates <- []telegram.Update{update(7, "/queue")}
+	h.sentAll(t, "a: 1 pending", "b: 0 pending")
+	assertNoCalls(t, h)
+	select {
+	case <-a1.canceled:
+		t.Fatal("/cancel b canceled lane a")
+	default:
+	}
+
+	h.tg.updates <- []telegram.Update{update(8, "/cancel")}
+	waitClosed(t, a1.canceled)
+	h.sent(t, "Cancellation requested for all lanes")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	for _, name := range []string{"a", "b"} {
+		lane := h.b.Store.Data.Lanes[name]
+		if lane.Active != nil || len(lane.Pending) != 0 || lane.Held {
+			t.Fatalf("lane %s not cleared: %#v", name, lane)
+		}
+	}
+}
+
+func TestMaxPendingIsPerProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, func(b *Bridge) {
+		b.Config.Lanes.MaxPendingPerProject = 2
+	})
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1")}
+	a1 := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(3, "a2"), update(4, "a3")}
+	h.tg.updates <- []telegram.Update{update(5, "/queue")}
+	h.sentAll(t, "a: 2 pending, next: a2")
+	h.tg.updates <- []telegram.Update{update(6, "a4")}
+	h.sent(t, "full (2 messages)")
+	h.tg.updates <- []telegram.Update{update(7, "/project b"), update(8, "b1")}
+	h.sent(t, "Queued for b.")
+	h.tg.updates <- []telegram.Update{update(9, "/queue")}
+	h.sentAll(t, "a: 2 pending", "b: 1 pending, next: b1")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if a1 == nil {
+		t.Fatal("missing active call")
+	}
+}
+
+func TestLegacyQueueMigratesAndRuns(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.Project = "p"
+		d.Queue = []state.Job{{UpdateID: 1, ChatID: testOwner, Project: "p", Prompt: "old task"}}
+	}, "", nil)
+	c := receive(t, h.r.calls)
+	if c.prompt != "old task" {
+		t.Fatalf("prompt = %q", c.prompt)
+	}
+	c.finish <- runner.Result{Text: "old done"}
+	h.sent(t, "old done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	d := h.b.Store.Data
+	if d.Project != "" || d.Queue != nil || d.Active != nil || d.DefaultLane != "p" {
+		t.Fatalf("legacy state not migrated: %#v", d)
+	}
+	lane := d.Lanes["p"]
+	if lane.Active != nil || len(lane.Pending) != 0 {
+		t.Fatalf("lane = %#v", lane)
+	}
+}
+
+func TestRestartRecoveryFromLaneState(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.DefaultLane = "p"
+		d.Lanes = map[string]*state.Lane{
+			"p": {
+				Active:  &state.Job{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "p", Prompt: "interrupted"},
+				Pending: []state.Job{{UpdateIDs: []int64{2}, ChatID: testOwner, Project: "p", Prompt: "dependent"}},
+			},
+		}
+		d.Sessions["p"] = "saved"
+	}, "", nil)
+	h.sent(t, "restarted during your previous task")
+	h.stop(t)
+	assertNoCalls(t, h)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active != nil || !lane.Held || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" {
+		t.Fatalf("restart recovery state = %#v", lane)
+	}
+}
+
+func TestCancelAllExplicitAlias(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "/cancel all")}
+	h.sent(t, "No active task. All queues were cleared.")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestShutdownLeavesActiveJobForRestartRecovery(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "task"), update(2, "dependent")}
+	receive(t, h.r.calls)
+	h.cancel()
+	waitClosed(t, h.done)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active == nil || lane.Active.Prompt != "task" || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" {
+		t.Fatalf("shutdown state = %#v", lane)
 	}
 }

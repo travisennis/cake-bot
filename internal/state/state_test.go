@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,7 +17,19 @@ func TestPersistence(t *testing.T) {
 	if s.Data.Sessions == nil {
 		t.Fatal("nil sessions")
 	}
-	want := Data{Offset: 42, Project: "cake", Sessions: map[string]string{"cake": "session"}, Queue: []Job{{UpdateID: 43, ChatID: 1, Project: "cake", Prompt: "hello"}}, Active: &Job{UpdateID: 41, Prompt: "active"}, Outbox: []Reply{{ChatID: 1, Text: "reply"}}}
+	want := Data{
+		Offset:      42,
+		DefaultLane: "cake",
+		Sessions:    map[string]string{"cake": "session"},
+		Lanes: map[string]*Lane{
+			"cake": {
+				Pending: []Job{{UpdateIDs: []int64{43}, ChatID: 1, Project: "cake", Prompt: "hello"}},
+				Active:  &Job{UpdateIDs: []int64{41}, ChatID: 1, Project: "cake", Prompt: "active"},
+			},
+			"other": {},
+		},
+		Outbox: []Reply{{ChatID: 1, Text: "reply"}},
+	}
 	s.Data = want
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
@@ -39,6 +52,118 @@ func TestPersistence(t *testing.T) {
 		}
 		if info.Mode().Perm() != mode {
 			t.Fatalf("%s mode %o, want %o", p, info.Mode().Perm(), mode)
+		}
+	}
+}
+
+func TestMigrateLanesLegacyState(t *testing.T) {
+	d := Data{
+		Project:  "cake",
+		Sessions: map[string]string{"cake": "session"},
+		Queue: []Job{
+			{UpdateID: 43, ChatID: 1, Project: "cake", Prompt: "first", ReplyToMessageID: 8},
+			{UpdateID: 44, Project: "other", Prompt: "other"},
+			{UpdateID: 45, ChatID: 1, Prompt: "defaulted"},
+		},
+		Active: &Job{UpdateID: 41, ChatID: 1, Project: "cake", Prompt: "active"},
+	}
+	if err := MigrateLanes(&d, []string{"cake", "other"}, "cake"); err != nil {
+		t.Fatal(err)
+	}
+	if d.Project != "" || d.DefaultLane != "cake" || d.Queue != nil || d.Active != nil {
+		t.Fatalf("legacy fields were not cleared: %#v", d)
+	}
+	cake := d.Lanes["cake"]
+	if cake == nil || len(cake.Pending) != 2 || cake.Active == nil {
+		t.Fatalf("cake lane = %#v", cake)
+	}
+	if got := cake.Pending[0]; !reflect.DeepEqual(got.UpdateIDs, []int64{43}) || got.UpdateID != 0 || got.ReplyToMessageID != 8 {
+		t.Fatalf("first job = %#v", got)
+	}
+	if got := cake.Pending[1]; !reflect.DeepEqual(got.UpdateIDs, []int64{45}) || got.Project != "cake" {
+		t.Fatalf("defaulted job = %#v", got)
+	}
+	if got := cake.Active; !reflect.DeepEqual(got.UpdateIDs, []int64{41}) || got.Project != "cake" {
+		t.Fatalf("active job = %#v", got)
+	}
+	if other := d.Lanes["other"]; other == nil || len(other.Pending) != 1 || other.Pending[0].Prompt != "other" {
+		t.Fatalf("other lane = %#v", other)
+	}
+}
+
+func TestMigrateLanesFailsClosedForRemovedProjects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data Data
+	}{
+		{"lane", Data{Lanes: map[string]*Lane{"gone": {}}}},
+		{"queued job", Data{Queue: []Job{{Project: "gone"}}}},
+		{"active job", Data{Active: &Job{Project: "gone"}}},
+		{"default", Data{DefaultLane: "gone"}},
+		{"legacy default", Data{Project: "gone"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := tc.data
+			if err := MigrateLanes(&d, []string{"p"}, "p"); err == nil {
+				t.Fatal("migration accepted a removed project")
+			}
+		})
+	}
+}
+
+func TestMigrateLanesIsIdempotentAndCreatesNewLanes(t *testing.T) {
+	d := Data{Queue: []Job{{UpdateID: 1, Project: "a", Prompt: "one"}}, Project: "a"}
+	if err := MigrateLanes(&d, []string{"a", "b"}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateLanes(&d, []string{"a", "b"}, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Lanes["a"].Pending) != 1 || len(d.Lanes["b"].Pending) != 0 {
+		t.Fatalf("lanes = %#v", d.Lanes)
+	}
+	if d.Lanes["a"].Pending[0].UpdateID != 0 || !reflect.DeepEqual(d.Lanes["a"].Pending[0].UpdateIDs, []int64{1}) {
+		t.Fatalf("job = %#v", d.Lanes["a"].Pending[0])
+	}
+}
+
+func TestMigratedStateOmitsLegacyFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{"project":"p","sessions":{"p":"s"},"queue":[{"update_id":2,"chat_id":1,"project":"p","prompt":"queued"}],"active":{"update_id":1,"chat_id":1,"project":"p","prompt":"active"},"outbox":[]}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateLanes(&s.Data, []string{"p"}, "p"); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"project", "queue", "active"} {
+		if _, ok := raw[key]; ok {
+			t.Fatalf("legacy field %q was persisted: %s", key, contents)
+		}
+	}
+	for _, key := range []string{"default_lane", "lanes"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("lane field %q missing: %s", key, contents)
 		}
 	}
 }
