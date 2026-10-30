@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/travisennis/cake-telegram/internal/compact"
 	"github.com/travisennis/cake-telegram/internal/config"
 	"github.com/travisennis/cake-telegram/internal/runner"
 	"github.com/travisennis/cake-telegram/internal/state"
@@ -65,6 +66,34 @@ type fakeRunner struct {
 	cleanupGate <-chan struct{}
 }
 
+type compactCall struct {
+	ctx      context.Context
+	opts     compact.Options
+	finish   chan compact.Result
+	canceled chan struct{}
+	cleaned  chan struct{}
+}
+type fakeCompactor struct {
+	calls       chan *compactCall
+	cleanupGate <-chan struct{}
+}
+
+func (f *fakeCompactor) Compact(ctx context.Context, opts compact.Options) compact.Result {
+	c := &compactCall{ctx: ctx, opts: opts, finish: make(chan compact.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
+	f.calls <- c
+	defer close(c.cleaned)
+	select {
+	case r := <-c.finish:
+		return r
+	case <-ctx.Done():
+		close(c.canceled)
+		if f.cleanupGate != nil {
+			<-f.cleanupGate
+		}
+		return compact.Result{ExitCode: 130, Canceled: true, Err: ctx.Err()}
+	}
+}
+
 func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession func(string) error) runner.Result {
 	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
 	f.calls <- c
@@ -93,6 +122,11 @@ type harness struct {
 
 func newHarness(t *testing.T, initial func(*state.Data), failText string, gate <-chan struct{}) *harness {
 	t.Helper()
+	return newHarnessConfigured(t, initial, failText, gate, nil)
+}
+
+func newHarnessConfigured(t *testing.T, initial func(*state.Data), failText string, gate <-chan struct{}, configure func(*Bridge)) *harness {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
 	s, err := state.Open(path)
 	if err != nil {
@@ -105,6 +139,9 @@ func newHarness(t *testing.T, initial func(*state.Data), failText string, gate <
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{})}
 	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: "p", Projects: map[string]string{"p": t.TempDir()}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
+	if configure != nil {
+		configure(h.b)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	go func() { h.err = h.b.Run(ctx); close(h.done) }()
@@ -275,6 +312,153 @@ failed:
 	h.offset(t, 101)
 	h.stop(t)
 	assertNoCalls(t, h)
+}
+
+func enableCompaction(comp *fakeCompactor) func(*Bridge) {
+	return func(b *Bridge) {
+		b.Config.CakeBinary = "/usr/local/bin/cake"
+		b.Config.Compaction = config.Compaction{Enabled: true, Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000}
+		b.Compactor = comp
+	}
+}
+
+func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
+	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
+	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	first := receive(t, h.r.calls)
+	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
+	h.sent(t, "first result")
+
+	c := receive(t, comp.calls)
+	if c.opts.SessionID != "session-one" || c.opts.Cwd != first.dir || c.opts.Bin != "cake-compact" || c.opts.CakeBin != "/usr/local/bin/cake" {
+		t.Fatalf("compaction options = %+v", c.opts)
+	}
+	if c.opts.ThresholdPercent != 80 || c.opts.KeepTokens != 20000 {
+		t.Fatalf("compaction thresholds = %+v", c.opts)
+	}
+	assertNoCalls(t, h)
+
+	h.tg.updates <- []telegram.Update{update(3, "/status")}
+	h.sent(t, "Compacting context in p")
+
+	c.finish <- compact.Result{ExitCode: 0, Document: &compact.Document{
+		Compacted:       true,
+		InPlace:         true,
+		SourceSessionID: "session-one",
+		SessionID:       "session-one",
+		BeforeTokens:    100000,
+		AfterTokens:     20000,
+	}}
+	h.sent(t, "Context compacted: ~100000 → ~20000 estimated tokens.")
+
+	second := receive(t, h.r.calls)
+	if second.id != "session-one" || second.prompt != "second" || second.dir != first.dir {
+		t.Fatalf("second call %+v", second)
+	}
+	second.finish <- runner.Result{SessionID: "session-one", Text: "second result"}
+	h.sent(t, "second result")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCompactionFailureWarnsAndUnblocksNextPrompt(t *testing.T) {
+	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
+	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second")}
+	first := receive(t, h.r.calls)
+	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
+	c := receive(t, comp.calls)
+	c.finish <- compact.Result{ExitCode: 1, Stderr: "checkpoint unavailable"}
+	h.sent(t, "Context compaction failed; the conversation is unchanged.")
+	second := receive(t, h.r.calls)
+	if second.prompt != "second" || second.id != "session-one" {
+		t.Fatalf("second call %+v", second)
+	}
+	second.finish <- runner.Result{SessionID: "session-one", Text: "second result"}
+	h.sent(t, "second result")
+	h.stop(t)
+}
+
+func TestCompactionSkippedAfterFailedTurn(t *testing.T) {
+	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
+	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
+	h.tg.updates <- []telegram.Update{update(1, "first")}
+	first := receive(t, h.r.calls)
+	first.finish <- runner.Result{SessionID: "session-one", Err: errors.New("boom")}
+	h.sent(t, "Task stopped: boom")
+	h.stop(t)
+	select {
+	case c := <-comp.calls:
+		t.Fatalf("compacted a failed turn: %+v", c.opts)
+	default:
+	}
+}
+
+func TestCancelStopsCompactionAndClearsQueue(t *testing.T) {
+	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
+	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "dependent")}
+	first := receive(t, h.r.calls)
+	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
+	c := receive(t, comp.calls)
+	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
+	waitClosed(t, c.canceled)
+	h.sent(t, "Cancellation requested")
+	h.stop(t)
+	assertNoCalls(t, h)
+	if h.b.Store.Data.Active != nil || len(h.b.Store.Data.Queue) != 0 {
+		t.Fatal("canceled compaction remains active or queued")
+	}
+}
+
+func TestShutdownWaitsForCompactorCleanup(t *testing.T) {
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	comp := &fakeCompactor{calls: make(chan *compactCall, 10), cleanupGate: gate}
+	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	c := receive(t, h.r.calls)
+	c.finish <- runner.Result{SessionID: "session-one", Text: "done"}
+	cc := receive(t, comp.calls)
+	h.cancel()
+	waitClosed(t, cc.canceled)
+	select {
+	case <-h.done:
+		t.Fatal("bridge returned before compactor cleanup")
+	default:
+	}
+	release()
+	waitClosed(t, h.done)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCompactionNotice(t *testing.T) {
+	b := &Bridge{Logger: log.New(io.Discard, "", 0)}
+	for _, tc := range []struct {
+		name     string
+		session  string
+		res      compact.Result
+		wantText string
+	}{
+		{name: "noop", session: "s", res: compact.Result{ExitCode: 0, Document: &compact.Document{Compacted: false, Reason: "below threshold"}}, wantText: ""},
+		{name: "success", session: "s", res: compact.Result{ExitCode: 0, Document: &compact.Document{Compacted: true, InPlace: true, SourceSessionID: "s", SessionID: "s", BeforeTokens: 10, AfterTokens: 4}}, wantText: "Context compacted: ~10 → ~4 estimated tokens."},
+		{name: "failure", session: "s", res: compact.Result{ExitCode: 1}, wantText: "Context compaction failed; the conversation is unchanged."},
+		{name: "non in place", session: "s", res: compact.Result{ExitCode: 0, Document: &compact.Document{Compacted: true, InPlace: false, SessionID: "s"}}, wantText: "Context compaction was not applied; the conversation is unchanged."},
+		{name: "session moved", session: "s", res: compact.Result{ExitCode: 0, Document: &compact.Document{Compacted: true, InPlace: true, SessionID: "other"}}, wantText: "Context compaction was not applied; the conversation is unchanged."},
+		{name: "canceled", session: "s", res: compact.Result{ExitCode: 130, Canceled: true}, wantText: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := b.compactionNotice(tc.session, tc.res); got != tc.wantText {
+				t.Fatalf("notice = %q, want %q", got, tc.wantText)
+			}
+		})
+	}
 }
 
 func TestFatalSaveFailureWaitsForRunnerCleanup(t *testing.T) {

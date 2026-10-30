@@ -2,9 +2,9 @@
 
 A personal Telegram front end for the [cake CLI](https://github.com/travisennis/cake). Send a task from your phone, let cake work in a configured directory on your computer, and continue the conversation by replying.
 
-The bridge runs one cake process per message. Follow-ups use `--resume` with the saved session UUID. Cake keeps its configured model, tools, sandbox, project instructions, and skills. The bridge does not override model, profile, or reasoning settings.
+The bridge runs one cake process per message. Follow-ups use `--resume` with the saved session UUID. After a clean turn it can run one `cake-compact` process to compact the conversation in place before the next message starts. Cake keeps its configured model, tools, sandbox, project instructions, and skills. The bridge does not override model, profile, or reasoning settings.
 
-Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executable, and a Telegram bot token. There are no third-party Go dependencies. Your computer must be awake and online to work.
+Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executable, and a Telegram bot token. Context compaction additionally requires `cake-compact`. There are no third-party Go dependencies. Your computer must be awake and online to work.
 
 ## Build
 
@@ -58,7 +58,7 @@ Conventional Commits.
      -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
    ```
 
-   `-check` validates configuration and resolves the cake executable without contacting Telegram or calling a model. Send `/status` to test connectivity without invoking cake. Sending ordinary text starts a real task using your normal cake provider and quota.
+   `-check` validates configuration and resolves the cake executable (and `cake-compact` when compaction is enabled) without contacting Telegram or calling a model. Send `/status` to test connectivity without invoking cake. Sending ordinary text starts a real task using your normal cake provider and quota.
 
 The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-file` takes precedence and requires private file permissions. The token is never printed and that environment variable is removed from cake's child environment. The token file is still a local secret: keep it out of project directories and do not instruct cake to read it.
 
@@ -70,14 +70,68 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 | `/project` | Show selected project and available aliases |
 | `/project cake` | Select a project and its saved conversation |
 | `/new` | Start a fresh conversation in the selected project |
-| `/status` | Show active work, queue length, and failed/uncertain replies |
-| `/cancel` | Stop active work and clear queued follow-ups |
+| `/status` | Show active or compacting work, queue length, and failed/uncertain replies |
+| `/cancel` | Stop active work or compaction and clear queued follow-ups |
 | `/retry` | Resend failed/uncertain replies; may duplicate a message already delivered |
 | `/help` | Show commands |
 
 Project switching and `/new` require idle work. One task runs at a time across all projects; up to 20 follow-ups can wait. Sending a message during a task queues it rather than steering the current turn. Failed or cancelled tasks clear queued follow-ups so instructions that assumed success are not executed. Cancellation does not undo completed changes. Attachments, images, voice input, group chats, and approval buttons are not supported.
 
 Only messages from the configured numeric owner ID in that owner's private chat are accepted. Telegram bot chats pass through Telegram; consider that when sending project contents or results.
+
+## Context compaction
+
+Long conversations eventually exceed cake's context window. With compaction
+enabled, the bridge runs [cake-compact](https://github.com/travisennis/cake-compact)
+after every clean turn that has a session id:
+
+```sh
+cake-compact compact -json -threshold -threshold-percent 80 -keep-tokens 20000 \
+  -cake-bin /path/to/cake -- <session-id>
+```
+
+The compactor runs in the selected project directory and decides from the
+session's fuller estimate whether it is over the line. Below the threshold it
+returns `compacted:false` in roughly the time it takes to load and plan the
+session; the bridge stays silent. Above it, the compactor appends one
+checkpoint in place and **keeps the session id**. The next queued message then
+resumes the same conversation with the compacted context.
+
+Compaction is serialized with turns. The turn's reply is queued first, so it
+delivers while compaction runs, but the bridge does not start the next cake
+process, accept a project switch, or start `/new` until the compactor settles.
+`/status` shows `Compacting context in <project>`; `/cancel` stops the compactor
+and clears queued follow-ups. A successful compaction produces one line with
+the estimated before/after token counts. A no-op is silent. A failure produces
+a warning and leaves the conversation unchanged; the turn itself still
+succeeds.
+
+The bridge never passes summary model, profile, or reasoning-effort overrides.
+The compactor uses its own defaults and cake's normal configuration. It inherits
+the bridge's environment except `TELEGRAM_BOT_TOKEN` and
+`CAKE_INTERACTION_CHANNEL`, runs in its own process group, and has its output and
+stderr bounded. `cake-compact` applies its own 5-minute default timeout.
+
+Configuration (disabled by default so existing setups are unchanged):
+
+```json
+"compaction": {
+  "enabled": true,
+  "binary": "cake-compact",
+  "threshold_percent": 80,
+  "keep_tokens": 20000
+}
+```
+
+`binary` is resolved with `PATH` and validated by `-check` only when compaction
+is enabled. Omit `keep_tokens` to let the compactor choose its default
+(`20000` or one quarter of the model window). The compactor must support
+`cake sessions checkpoint`; an older cake/compactor pair reports a failure that
+does not affect the conversation.
+
+If the bridge restarts during compaction, the checkpoint append is either
+complete or absent; the bridge reports the interrupted active task rather than
+replaying it, and already completed file changes remain.
 
 ## Run in the background on macOS
 
@@ -136,7 +190,7 @@ The adapter reads final `task_complete` output and does not forward reasoning or
 just check
 ```
 
-Tests use fake cake processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, session continuation, queue/cancel behavior, restart recovery, state locking, subprocess cancellation, response chunking, and delivery failures.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, session continuation, queue/cancel behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, and delivery failures.
 
 `just check` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

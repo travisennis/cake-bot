@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/travisennis/cake-telegram/internal/compact"
 	"github.com/travisennis/cake-telegram/internal/config"
 	"github.com/travisennis/cake-telegram/internal/runner"
 	"github.com/travisennis/cake-telegram/internal/state"
@@ -22,12 +23,16 @@ type Telegram interface {
 type Runner interface {
 	Run(context.Context, string, string, string, func(string) error) runner.Result
 }
+type Compactor interface {
+	Compact(context.Context, compact.Options) compact.Result
+}
 type Bridge struct {
-	Config   config.Config
-	Store    *state.Store
-	Telegram Telegram
-	Runner   Runner
-	Logger   *log.Logger
+	Config    config.Config
+	Store     *state.Store
+	Telegram  Telegram
+	Runner    Runner
+	Compactor Compactor
+	Logger    *log.Logger
 }
 type batch struct {
 	updates []telegram.Update
@@ -42,6 +47,9 @@ type session struct {
 func (b *Bridge) Run(ctx context.Context) error {
 	if b.Logger == nil {
 		b.Logger = log.Default()
+	}
+	if b.Config.Compaction.Enabled && b.Compactor == nil {
+		return errors.New("compaction is enabled but no compactor is configured")
 	}
 	d := &b.Store.Data
 	if d.OwnerID != 0 && d.OwnerID != b.Config.OwnerID {
@@ -88,14 +96,19 @@ func (b *Bridge) Run(ctx context.Context) error {
 	batches := make(chan batch)
 	go b.poll(workCtx, d.Offset, batches)
 	results := make(chan runner.Result, 1)
+	compactions := make(chan compact.Result, 1)
 	sessions := make(chan session)
 	deliveries := make(chan error, 1)
 	var cancel context.CancelFunc
-	running, sending, stopping := false, false, false
+	var jobCtx context.Context
+	running, compacting, sending, stopping := false, false, false, false
 	defer func() {
 		stop()
 		if running {
 			<-results
+		}
+		if compacting {
+			<-compactions
 		}
 		if sending {
 			<-deliveries
@@ -103,14 +116,15 @@ func (b *Bridge) Run(ctx context.Context) error {
 	}()
 	done := ctx.Done()
 	for {
-		if !stopping && !running && len(d.Queue) > 0 {
+		if !stopping && !running && !compacting && len(d.Queue) > 0 {
 			job := d.Queue[0]
 			d.Queue = d.Queue[1:]
 			d.Active = &job
 			if err := b.Store.Save(); err != nil {
 				return err
 			}
-			jobCtx, c := context.WithCancel(workCtx)
+			var c context.CancelFunc
+			jobCtx, c = context.WithCancel(workCtx)
 			cancel = c
 			running = true
 			dir := b.Config.Projects[job.Project]
@@ -142,7 +156,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			sending = true
 			go func() { deliveries <- b.Telegram.SendMessage(workCtx, r.ChatID, r.Text) }()
 		}
-		if stopping && !running {
+		if stopping && !running && !compacting {
 			return nil
 		}
 		select {
@@ -158,7 +172,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 					continue
 				}
 				if u.Message != nil && u.Message.From != nil && u.Message.From.ID == b.Config.OwnerID && u.Message.Chat.Type == "private" && u.Message.Chat.ID == b.Config.OwnerID {
-					b.handle(u, cancel)
+					b.handle(u, cancel, compacting)
 				}
 				d.Offset = u.UpdateID + 1
 			}
@@ -177,17 +191,18 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 		case result := <-results:
 			running = false
-			if cancel != nil {
-				cancel()
-				cancel = nil
-			}
 			if d.Active == nil {
+				if cancel != nil {
+					cancel()
+					cancel, jobCtx = nil, nil
+				}
 				return errors.New("runner completed without active job")
 			}
 			job := *d.Active
 			if result.SessionID != "" {
 				d.Sessions[job.Project] = result.SessionID
 			}
+			sessionID := d.Sessions[job.Project]
 			text := result.Text
 			if result.Err != nil {
 				if text != "" {
@@ -203,6 +218,53 @@ func (b *Bridge) Run(ctx context.Context) error {
 				text = "Cake finished without a text response."
 			}
 			b.reply(job.ChatID, text)
+			shouldCompact := result.Err == nil && b.Config.Compaction.Enabled && sessionID != ""
+			if shouldCompact {
+				// Keep the active job and the job context alive until the compactor
+				// settles. Queued turns and project switches wait for it, and /cancel
+				// reaches the compactor through the same context.
+				if err := b.Store.Save(); err != nil {
+					if cancel != nil {
+						cancel()
+						cancel, jobCtx = nil, nil
+					}
+					return err
+				}
+				compacting = true
+				opts := compact.Options{
+					Bin:              b.Config.Compaction.Binary,
+					Cwd:              b.Config.Projects[job.Project],
+					SessionID:        sessionID,
+					CakeBin:          b.Config.CakeBinary,
+					ThresholdPercent: b.Config.Compaction.ThresholdPercent,
+					KeepTokens:       b.Config.Compaction.KeepTokens,
+					DebugLog:         b.Logger.Writer(),
+				}
+				runCtx := jobCtx
+				go func() { compactions <- b.Compactor.Compact(runCtx, opts) }()
+			} else {
+				d.Active = nil
+				if cancel != nil {
+					cancel()
+					cancel, jobCtx = nil, nil
+				}
+				if err := b.Store.Save(); err != nil {
+					return err
+				}
+			}
+		case res := <-compactions:
+			compacting = false
+			if cancel != nil {
+				cancel()
+				cancel, jobCtx = nil, nil
+			}
+			if d.Active == nil {
+				return errors.New("compactor completed without active job")
+			}
+			job := *d.Active
+			if text := b.compactionNotice(d.Sessions[job.Project], res); text != "" {
+				b.reply(job.ChatID, text)
+			}
 			d.Active = nil
 			if err := b.Store.Save(); err != nil {
 				return err
@@ -259,7 +321,44 @@ func (b *Bridge) reply(chat int64, text string) {
 		b.Store.Data.Outbox = append(b.Store.Data.Outbox, state.Reply{ChatID: chat, Text: chunk})
 	}
 }
-func (b *Bridge) handle(u telegram.Update, cancel context.CancelFunc) {
+
+// compactionNotice turns one compactor result into a user-facing line. A no-op
+// is silent; failures leave the conversation unchanged and never alter the
+// turn's outcome.
+func (b *Bridge) compactionNotice(sessionID string, res compact.Result) string {
+	if res.Canceled {
+		b.Logger.Printf("context compaction canceled for session %s", sessionID)
+		return ""
+	}
+	if res.Err != nil {
+		b.Logger.Printf("context compaction failed for session %s: %v", sessionID, res.Err)
+		return "Context compaction failed; the conversation is unchanged."
+	}
+	if res.ExitCode != 0 {
+		b.Logger.Printf("context compaction failed for session %s (exit %d): %s", sessionID, res.ExitCode, res.Stderr)
+		return "Context compaction failed; the conversation is unchanged."
+	}
+	doc := res.Document
+	if doc == nil {
+		b.Logger.Printf("context compaction returned no document for session %s", sessionID)
+		return "Context compaction failed; the conversation is unchanged."
+	}
+	if !doc.Compacted {
+		b.Logger.Printf("context compaction skipped for session %s: %s", sessionID, doc.Reason)
+		return ""
+	}
+	if !doc.InPlace || doc.SessionID != sessionID || (doc.SourceSessionID != "" && doc.SourceSessionID != sessionID) {
+		b.Logger.Printf("context compaction result did not match session %s (in_place=%v source=%s result=%s)", sessionID, doc.InPlace, doc.SourceSessionID, doc.SessionID)
+		return "Context compaction was not applied; the conversation is unchanged."
+	}
+	b.Logger.Printf("context compacted: session=%s before=%d after=%d checkpoint=%s", sessionID, doc.BeforeTokens, doc.AfterTokens, doc.CheckpointID)
+	if doc.BeforeTokens <= 0 && doc.AfterTokens <= 0 {
+		return "Context compacted."
+	}
+	return fmt.Sprintf("Context compacted: ~%d → ~%d estimated tokens.", doc.BeforeTokens, doc.AfterTokens)
+}
+
+func (b *Bridge) handle(u telegram.Update, cancel context.CancelFunc, compacting bool) {
 	m := u.Message
 	d := &b.Store.Data
 	text := strings.TrimSpace(m.Text)
@@ -308,6 +407,9 @@ func (b *Bridge) handle(u telegram.Update, cancel context.CancelFunc) {
 		status := "Idle"
 		if d.Active != nil {
 			status = "Working in " + d.Active.Project
+			if compacting {
+				status = "Compacting context in " + d.Active.Project
+			}
 		}
 		b.reply(m.Chat.ID, fmt.Sprintf("%s\nSelected project: %s\nQueued messages: %d\nFailed or uncertain replies: %d", status, d.Project, len(d.Queue), len(d.FailedReplies)))
 	case "/retry":
@@ -321,7 +423,7 @@ func (b *Bridge) handle(u telegram.Update, cancel context.CancelFunc) {
 		d.Queue = nil
 		if cancel != nil {
 			cancel()
-			b.reply(m.Chat.ID, "Cancellation requested; queued messages cleared. Completed file changes are not undone.")
+			b.reply(m.Chat.ID, "Cancellation requested; queued messages cleared. Completed work is not undone.")
 		} else {
 			b.reply(m.Chat.ID, "No active task. Queued messages cleared.")
 		}

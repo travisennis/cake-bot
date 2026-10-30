@@ -16,6 +16,15 @@ type Config struct {
 	DefaultProject string            `json:"default_project"`
 	CakeBinary     string            `json:"cake_binary"`
 	StatePath      string            `json:"state_path"`
+	Compaction     Compaction        `json:"compaction"`
+}
+
+// Compaction configures the optional post-turn cake-compact invocation.
+type Compaction struct {
+	Enabled          bool   `json:"enabled"`
+	Binary           string `json:"binary"`
+	ThresholdPercent int    `json:"threshold_percent"`
+	KeepTokens       int    `json:"keep_tokens"`
 }
 
 func Load(path string) (Config, error) {
@@ -75,6 +84,18 @@ func Load(path string) (Config, error) {
 	}
 	if !filepath.IsAbs(c.StatePath) {
 		return c, errors.New("state_path must be absolute")
+	}
+	if c.Compaction.Binary == "" {
+		c.Compaction.Binary = "cake-compact"
+	}
+	if c.Compaction.ThresholdPercent == 0 {
+		c.Compaction.ThresholdPercent = 80
+	}
+	if c.Compaction.ThresholdPercent < 1 || c.Compaction.ThresholdPercent > 100 {
+		return c, errors.New("compaction.threshold_percent must be between 1 and 100")
+	}
+	if c.Compaction.KeepTokens < 0 {
+		return c, errors.New("compaction.keep_tokens must not be negative")
 	}
 	return c, nil
 }

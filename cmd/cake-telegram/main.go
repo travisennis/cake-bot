@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/travisennis/cake-telegram/internal/bridge"
+	"github.com/travisennis/cake-telegram/internal/compact"
 	"github.com/travisennis/cake-telegram/internal/config"
 	"github.com/travisennis/cake-telegram/internal/runner"
 	"github.com/travisennis/cake-telegram/internal/state"
@@ -105,8 +106,21 @@ func run() error {
 		return err
 	}
 	cfg.CakeBinary = binary
+	compactor := "disabled"
+	if cfg.Compaction.Enabled {
+		path, err := exec.LookPath(cfg.Compaction.Binary)
+		if err != nil {
+			return fmt.Errorf("cake-compact executable: %w", err)
+		}
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		cfg.Compaction.Binary = path
+		compactor = path
+	}
 	if *check {
-		fmt.Printf("Configuration valid: %d projects, default %s, cake %s\n", len(cfg.Projects), cfg.DefaultProject, binary)
+		fmt.Printf("Configuration valid: %d projects, default %s, cake %s, compactor %s\n", len(cfg.Projects), cfg.DefaultProject, binary, compactor)
 		return nil
 	}
 	if token == "" {
@@ -117,7 +131,7 @@ func run() error {
 		return err
 	}
 	defer store.Close()
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}}
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}, Compactor: compact.Client{}}
 	log.Printf("cake-telegram ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
 }

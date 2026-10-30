@@ -5,5 +5,11 @@
   },
   "default_project": "cake",
   "cake_binary": "/Users/travisennis/bin/cake",
-  "state_path": "/Users/travisennis/Library/Application Support/cake-telegram/state.json"
+  "state_path": "/Users/travisennis/Library/Application Support/cake-telegram/state.json",
+  "compaction": {
+    "enabled": false,
+    "binary": "cake-compact",
+    "threshold_percent": 80,
+    "keep_tokens": 20000
+  }
 }
