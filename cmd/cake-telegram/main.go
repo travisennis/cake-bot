@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -30,27 +31,33 @@ func main() {
 	}
 }
 func run() error {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return err
+	configDir, configDirErr := os.UserConfigDir()
+	defaultConfig := ""
+	if configDirErr == nil {
+		defaultConfig = filepath.Join(configDir, "cake-telegram", "config.json")
 	}
-	path := flag.String("config", filepath.Join(configDir, "cake-telegram", "config.json"), "configuration JSON path")
+	path := flag.String("config", defaultConfig, "configuration JSON path")
 	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
 	checkBot := flag.Bool("check-bot", false, "print bot username and topic capability from getMe; does not poll, send, or run cake")
+	version := flag.Bool("version", false, "print build version and VCS revision; does not load configuration")
 	tokenFile := flag.String("token-file", "", "read bot token from a private file instead of environment")
 	discover := flag.Bool("discover-owner", false, "show sender IDs from private messages to your bot; does not run cake")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments; use -help")
 	}
-	modes := 0
-	for _, enabled := range []bool{*check, *checkBot, *discover} {
-		if enabled {
-			modes++
-		}
+	if err := validateModes(*check, *checkBot, *discover, *version); err != nil {
+		return err
 	}
-	if modes > 1 {
-		return errors.New("use only one of -check, -check-bot, or -discover-owner")
+	if *version {
+		printVersion(os.Stdout, currentBuildVersion())
+		return nil
+	}
+	if *path == "" {
+		if configDirErr != nil {
+			return configDirErr
+		}
+		return errors.New("configuration path is empty; use -config")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -162,4 +169,58 @@ func run() error {
 
 func printBotInfo(w io.Writer, info telegram.BotInfo) {
 	fmt.Fprintf(w, "username: %s\nhas_topics_enabled: %t\nallows_users_to_create_topics: %t\n", info.Username, info.HasTopicsEnabled, info.AllowsUsersToCreateTopics)
+}
+
+func validateModes(check, checkBot, discover, version bool) error {
+	modes := 0
+	for _, enabled := range []bool{check, checkBot, discover, version} {
+		if enabled {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return errors.New("use only one of -check, -check-bot, -discover-owner, or -version")
+	}
+	return nil
+}
+
+type buildVersion struct {
+	Version  string
+	Revision string
+	Modified string
+}
+
+func currentBuildVersion() buildVersion {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return buildVersion{Version: "unknown", Revision: "unknown", Modified: "unknown"}
+	}
+	return buildVersionFrom(info)
+}
+
+func buildVersionFrom(info *debug.BuildInfo) buildVersion {
+	v := buildVersion{Version: "unknown", Revision: "unknown", Modified: "unknown"}
+	if info == nil {
+		return v
+	}
+	if info.Main.Version != "" {
+		v.Version = info.Main.Version
+	}
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			if setting.Value != "" {
+				v.Revision = setting.Value
+			}
+		case "vcs.modified":
+			if setting.Value != "" {
+				v.Modified = setting.Value
+			}
+		}
+	}
+	return v
+}
+
+func printVersion(w io.Writer, v buildVersion) {
+	fmt.Fprintf(w, "version: %s\nrevision: %s\nmodified: %s\n", v.Version, v.Revision, v.Modified)
 }

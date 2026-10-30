@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -22,5 +23,75 @@ func TestPrintBotInfoOnlyPrintsCapabilityFields(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "12345") {
 		t.Fatal("output includes bot id")
+	}
+}
+
+func TestValidateModes(t *testing.T) {
+	tests := []struct {
+		name     string
+		check    bool
+		checkBot bool
+		discover bool
+		version  bool
+		wantErr  bool
+	}{
+		{name: "no mode"},
+		{name: "version only", version: true},
+		{name: "check only", check: true},
+		{name: "check and version", check: true, version: true, wantErr: true},
+		{name: "all modes", check: true, checkBot: true, discover: true, version: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateModes(tt.check, tt.checkBot, tt.discover, tt.version)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateModes() error = %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestBuildVersionFrom(t *testing.T) {
+	tests := []struct {
+		name string
+		info *debug.BuildInfo
+		want buildVersion
+	}{
+		{
+			name: "vcs metadata",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "v1.2.3"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "abc123"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: buildVersion{Version: "v1.2.3", Revision: "abc123", Modified: "true"},
+		},
+		{
+			name: "no vcs metadata",
+			info: &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}},
+			want: buildVersion{Version: "(devel)", Revision: "unknown", Modified: "unknown"},
+		},
+		{
+			name: "no build info",
+			want: buildVersion{Version: "unknown", Revision: "unknown", Modified: "unknown"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := buildVersionFrom(tt.info); got != tt.want {
+				t.Fatalf("buildVersionFrom() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrintVersion(t *testing.T) {
+	var out bytes.Buffer
+	printVersion(&out, buildVersion{Version: "v1.2.3", Revision: "abc123", Modified: "false"})
+	want := "version: v1.2.3\nrevision: abc123\nmodified: false\n"
+	if got := out.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }

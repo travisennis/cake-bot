@@ -69,6 +69,15 @@ Conventional Commits.
 
    `-check-bot` reads the token file in-process, calls `getMe` with a 15-second timeout, and prints `username` plus Telegram's `has_topics_enabled` and `allows_users_to_create_topics` fields. Those topic fields are diagnostic only; the bridge does not implement topic routing. The command never prints the token.
 
+   To verify which build a binary contains without loading configuration, reading the token, contacting Telegram, or running cake:
+
+   ```sh
+   ./bin/cake-telegram -version
+   ~/bin/cake-telegram -version
+   ```
+
+   Both should report the same `revision` as `git rev-parse HEAD`; `modified` should be `false` when the checkout was clean at build time. Compare the checkout and deployed binaries directly after an install.
+
 The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-file` takes precedence and requires private file permissions. The token is never printed and that environment variable is removed from cake's child environment. The token file is still a local secret: keep it out of project directories and do not instruct cake to read it.
 
 ## Conversation controls
