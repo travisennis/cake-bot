@@ -175,14 +175,38 @@ fail closed as they do today.
 The bot's topic capability must be recorded before enabling `topics: "auto"`.
 `getMe` was not reachable from the authoring shell because the token lives
 under `~/Library/Application Support/cake-telegram` and the Cake sandbox denies
-that path. Run this from a normal terminal and record the result before
-turning topics on:
+that path. Run a local script that reads the token file in-process; never put
+the token in shell argv, history, or a curl config. Before the check, revoke
+any token that has appeared in a transcript or chat and replace the token file,
+then record the result before turning topics on:
 
 ```sh
-TOKEN=$(cat "$HOME/Library/Application Support/cake-telegram/bot-token")
-curl -sS --config <(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$TOKEN") |
-  jq '{username: .result.username, has_topics_enabled: .result.has_topics_enabled, allows_users_to_create_topics: .result.allows_users_to_create_topics}'
-unset TOKEN
+python3 - <<'PY'
+import json
+import pathlib
+import urllib.error
+import urllib.request
+
+token = pathlib.Path.home().joinpath(
+    "Library/Application Support/cake-telegram/bot-token"
+).read_text().strip()
+req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe")
+try:
+    with urllib.request.urlopen(req, timeout=15) as response:
+        data = json.load(response)
+except urllib.error.HTTPError as error:
+    data = json.load(error)
+except Exception as error:
+    raise SystemExit(f"getMe failed: {type(error).__name__}")
+if not data.get("ok"):
+    raise SystemExit(f"getMe failed: {data.get('description', 'unknown error')}")
+result = data["result"]
+print(json.dumps({
+    "username": result.get("username"),
+    "has_topics_enabled": result.get("has_topics_enabled"),
+    "allows_users_to_create_topics": result.get("allows_users_to_create_topics"),
+}, indent=2))
+PY
 ```
 
 The implementation adds a safe `-check-bot` diagnostic that prints only the
