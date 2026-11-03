@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/travisennis/cake-telegram/internal/config"
 	"github.com/travisennis/cake-telegram/internal/telegram"
 )
 
@@ -26,24 +27,66 @@ func TestPrintBotInfoOnlyPrintsCapabilityFields(t *testing.T) {
 	}
 }
 
+func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
+	var out bytes.Buffer
+	printConfig(&out, "/tmp/config.json", config.Config{
+		OwnerID:        987654321,
+		Projects:       map[string]string{"zeta": "/tmp/zeta", "alpha": "/tmp/alpha"},
+		DefaultProject: "alpha",
+		CakeBinary:     "/opt/cake",
+		StatePath:      "/tmp/state.json",
+		Lanes:          config.Lanes{MaxConcurrent: 3, MaxPendingPerProject: 7, Coalesce: false},
+		Routing:        config.Routing{Reply: false, Prefix: true},
+		Compaction:     config.Compaction{Enabled: true, Binary: "/opt/cake-compact", ThresholdPercent: 75, KeepTokens: 20000},
+	})
+	want := "config: /tmp/config.json\n" +
+		"projects:\n" +
+		"  alpha: /tmp/alpha\n" +
+		"  zeta: /tmp/zeta\n" +
+		"default_project: alpha\n" +
+		"cake_binary: /opt/cake\n" +
+		"state_path: /tmp/state.json\n" +
+		"lanes:\n" +
+		"  max_concurrent: 3\n" +
+		"  max_pending_per_project: 7\n" +
+		"  coalesce: false\n" +
+		"routing:\n" +
+		"  reply: false\n" +
+		"  prefix: true\n" +
+		"compaction:\n" +
+		"  enabled: true\n" +
+		"  binary: /opt/cake-compact\n" +
+		"  threshold_percent: 75\n" +
+		"  keep_tokens: 20000\n"
+	if got := out.String(); got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+	if strings.Contains(out.String(), "987654321") || strings.Contains(out.String(), "owner_id") {
+		t.Fatal("output includes owner id")
+	}
+}
+
 func TestValidateModes(t *testing.T) {
 	tests := []struct {
-		name     string
-		check    bool
-		checkBot bool
-		discover bool
-		version  bool
-		wantErr  bool
+		name       string
+		check      bool
+		checkBot   bool
+		discover   bool
+		showConfig bool
+		version    bool
+		wantErr    bool
 	}{
 		{name: "no mode"},
 		{name: "version only", version: true},
 		{name: "check only", check: true},
+		{name: "show config only", showConfig: true},
 		{name: "check and version", check: true, version: true, wantErr: true},
-		{name: "all modes", check: true, checkBot: true, discover: true, version: true, wantErr: true},
+		{name: "show config and check", showConfig: true, check: true, wantErr: true},
+		{name: "all modes", check: true, checkBot: true, discover: true, showConfig: true, version: true, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateModes(tt.check, tt.checkBot, tt.discover, tt.version)
+			err := validateModes(tt.check, tt.checkBot, tt.discover, tt.showConfig, tt.version)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("validateModes() error = %v, wantErr %t", err, tt.wantErr)
 			}

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -39,6 +40,7 @@ func run() error {
 	path := flag.String("config", defaultConfig, "configuration JSON path")
 	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
 	checkBot := flag.Bool("check-bot", false, "print bot username and topic capability from getMe; does not poll, send, or run cake")
+	showConfig := flag.Bool("show-config", false, "print the resolved non-secret configuration; does not read the token or run cake")
 	version := flag.Bool("version", false, "print build version and VCS revision; does not load configuration")
 	tokenFile := flag.String("token-file", "", "read bot token from a private file instead of environment")
 	discover := flag.Bool("discover-owner", false, "show sender IDs from private messages to your bot; does not run cake")
@@ -46,7 +48,7 @@ func run() error {
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments; use -help")
 	}
-	if err := validateModes(*check, *checkBot, *discover, *version); err != nil {
+	if err := validateModes(*check, *checkBot, *discover, *showConfig, *version); err != nil {
 		return err
 	}
 	if *version {
@@ -58,6 +60,14 @@ func run() error {
 			return configDirErr
 		}
 		return errors.New("configuration path is empty; use -config")
+	}
+	if *showConfig {
+		cfg, err := config.Load(*path)
+		if err != nil {
+			return err
+		}
+		printConfig(os.Stdout, *path, cfg)
+		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -171,15 +181,33 @@ func printBotInfo(w io.Writer, info telegram.BotInfo) {
 	fmt.Fprintf(w, "username: %s\nhas_topics_enabled: %t\nallows_users_to_create_topics: %t\n", info.Username, info.HasTopicsEnabled, info.AllowsUsersToCreateTopics)
 }
 
-func validateModes(check, checkBot, discover, version bool) error {
+func printConfig(w io.Writer, path string, cfg config.Config) {
+	fmt.Fprintf(w, "config: %s\nprojects:\n", path)
+	names := make([]string, 0, len(cfg.Projects))
+	for name := range cfg.Projects {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Fprintf(w, "  %s: %s\n", name, cfg.Projects[name])
+	}
+	fmt.Fprintf(w, "default_project: %s\n", cfg.DefaultProject)
+	fmt.Fprintf(w, "cake_binary: %s\n", cfg.CakeBinary)
+	fmt.Fprintf(w, "state_path: %s\n", cfg.StatePath)
+	fmt.Fprintf(w, "lanes:\n  max_concurrent: %d\n  max_pending_per_project: %d\n  coalesce: %t\n", cfg.Lanes.MaxConcurrent, cfg.Lanes.MaxPendingPerProject, cfg.Lanes.Coalesce)
+	fmt.Fprintf(w, "routing:\n  reply: %t\n  prefix: %t\n", cfg.Routing.Reply, cfg.Routing.Prefix)
+	fmt.Fprintf(w, "compaction:\n  enabled: %t\n  binary: %s\n  threshold_percent: %d\n  keep_tokens: %d\n", cfg.Compaction.Enabled, cfg.Compaction.Binary, cfg.Compaction.ThresholdPercent, cfg.Compaction.KeepTokens)
+}
+
+func validateModes(check, checkBot, discover, showConfig, version bool) error {
 	modes := 0
-	for _, enabled := range []bool{check, checkBot, discover, version} {
+	for _, enabled := range []bool{check, checkBot, discover, showConfig, version} {
 		if enabled {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return errors.New("use only one of -check, -check-bot, -discover-owner, or -version")
+		return errors.New("use only one of -check, -check-bot, -discover-owner, -show-config, or -version")
 	}
 	return nil
 }

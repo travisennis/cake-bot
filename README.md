@@ -60,6 +60,16 @@ Conventional Commits.
 
    `-check` validates configuration and resolves the cake executable (and `cake-compact` when compaction is enabled) without contacting Telegram or calling a model. Send `/status` to test connectivity without invoking cake. Sending ordinary text starts a real task using your normal cake provider and quota.
 
+   To print the resolved non-secret configuration without reading the token, contacting Telegram, or checking executables:
+
+   ```sh
+   ./bin/cake-telegram \
+     -config "$HOME/Library/Application Support/cake-telegram/config.json" \
+     -show-config
+   ```
+
+   `-show-config` applies defaults and resolves project symlinks, then prints the configuration path, project aliases and paths, default project, cake binary, state path, lanes, routing, and compaction settings. It does not print `owner_id`, read the token, contact Telegram, or run cake. Use it to inspect the deployed configuration without opening the file.
+
    To check the bot credentials and identity without polling, sending a message, or loading project configuration:
 
    ```sh
