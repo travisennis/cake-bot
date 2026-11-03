@@ -40,7 +40,7 @@ func TestFailures(t *testing.T) {
 		{"malformed", `echo broken`, "invalid cake stream"},
 		{"exit", `printf '%s\n' '{"type":"task_complete","subtype":"success","result":"ok"}'; exit 2`, "cake exited"},
 		{"task", `printf '%s\n' '{"type":"task_complete","subtype":"error","is_error":true,"error":"provider failed"}'`, "provider failed"},
-		{"large", `head -c 5000000 /dev/zero | tr '\000' x`, "read cake stream"},
+		{"large", `head -c 67108865 /dev/zero | tr '\000' x`, "event exceeds 64 MiB limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := fake(t, tc.body).Run(context.Background(), t.TempDir(), "", "", nil)
@@ -85,5 +85,19 @@ func TestNewRunSetsTelegramChannel(t *testing.T) {
 	result := r.Run(context.Background(), t.TempDir(), "", "hello", nil)
 	if result.Err != nil {
 		t.Fatal(result.Err)
+	}
+}
+
+// A tool result may contain image data that the bridge must consume without
+// forwarding it or losing the final answer that follows it.
+func TestRunLargeToolEvent(t *testing.T) {
+	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"large"}'
+ printf '%s' '{"type":"tool_result","result":"'
+ head -c 5000000 /dev/zero | tr '\000' x
+ printf '%s\n' '"}' '{"type":"task_complete","session_id":"large","subtype":"success","result":"final answer"}'
+ `)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil)
+	if got.Err != nil || got.SessionID != "large" || got.Text != "final answer" {
+		t.Fatalf("got %+v", got)
 	}
 }

@@ -244,7 +244,7 @@ Replies are plain text, split into individually persisted chunks of at most 4096
 
 Ordinary pending lane work resumes after a restart if no task was interrupted and no lane was already held. A held lane waits for `/continue`; `/cancel` drops its queue instead. Keep the private state file: deleting it loses conversation bindings, lane queues, and deduplication progress. Corrupt state fails closed. Telegram only retains unreceived updates for up to 24 hours. [Bot API](https://core.telegram.org/bots/api#getting-updates)
 
-The adapter reads final `task_complete` output and does not forward reasoning or tool logs. Event size is capped at 4 MiB, so unusually large stream events (such as embedded images) stop the run with an error. Cake's execution failures are checked in its final event even when its process exits zero. No new approval mechanism is introduced: cake's existing tool and sandbox policies remain in effect.
+The adapter reads final `task_complete` output and does not forward reasoning or tool logs. Event size is capped at 64 MiB, so unusually large stream events (such as embedded images) stop the run with an error. Cake's execution failures are checked in its final event even when its process exits zero. No new approval mechanism is introduced: cake's existing tool and sandbox policies remain in effect.
 
 ## Verification
 

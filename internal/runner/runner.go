@@ -23,7 +23,9 @@ type Result struct {
 	Err       error
 }
 
-const maxEvent = 4 << 20
+// Tool events can contain base64 images even though the bridge ignores them.
+// Keep a finite bound while allowing ordinary image-bearing results.
+const maxEvent = 64 << 20
 const maxStderr = 16 << 10
 const terminationGrace = 2 * time.Second
 
@@ -179,7 +181,11 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 			}
 		}
 		if err := scanner.Err(); err != nil && out.Err == nil {
-			out.Err = fmt.Errorf("read cake stream: %w", err)
+			if errors.Is(err, bufio.ErrTooLong) {
+				out.Err = fmt.Errorf("read cake stream: event exceeds %d MiB limit", maxEvent>>20)
+			} else {
+				out.Err = fmt.Errorf("read cake stream: %w", err)
+			}
 			stop()
 		}
 		if !complete && out.Err == nil {
