@@ -75,6 +75,7 @@ type runCall struct {
 	ctx             context.Context
 	dir, id, prompt string
 	session         func(string) error
+	message         func(string) error
 	finish          chan runner.Result
 	canceled        chan struct{}
 	cleaned         chan struct{}
@@ -112,8 +113,8 @@ func (f *fakeCompactor) Compact(ctx context.Context, opts compact.Options) compa
 	}
 }
 
-func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession func(string) error) runner.Result {
-	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
+func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession, onMessage func(string) error) runner.Result {
+	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, message: onMessage, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
 	f.calls <- c
 	defer close(c.cleaned)
 	select {
@@ -239,6 +240,27 @@ func (h *harness) delivered(t *testing.T, text string) sentMessage {
 			return message
 		}
 	}
+}
+
+// waitIdle asks for /status until the named lane reports idle. Seeing that
+// reply proves the bridge processed the preceding turn result and queued any
+// reply it produced ahead of the status reply.
+func (h *harness) waitIdle(t *testing.T, lane string) {
+	t.Helper()
+	for id := int64(100); id < 120; id++ {
+		h.tg.updates <- []telegram.Update{update(id, "/status")}
+		for {
+			text := receive(t, h.tg.sent)
+			if !strings.HasPrefix(text, "Lanes:\n") {
+				continue
+			}
+			if strings.Contains(text, lane+": idle") {
+				return
+			}
+			break
+		}
+	}
+	t.Fatal("lane never became idle")
 }
 func update(id int64, text string) telegram.Update {
 	return telegram.Update{UpdateID: id, Message: &telegram.Message{MessageID: id, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
@@ -1113,6 +1135,94 @@ func TestCoalescesConsecutiveQueuedMessagesIntoOneTurn(t *testing.T) {
 	}
 	if !strings.Contains(final.Text, "Handled 3 queued messages as one turn.") {
 		t.Fatalf("final text = %q", final.Text)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStreamsEachAssistantMessageAndSkipsDuplicateFinal(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	c := receive(t, h.r.calls)
+	if c.message == nil {
+		t.Fatal("runner has no assistant message callback")
+	}
+	for _, text := range []string{"step one", "step two"} {
+		if err := c.message(text); err != nil {
+			t.Fatal(err)
+		}
+		h.sent(t, text)
+	}
+	c.finish <- runner.Result{SessionID: "session-one", Text: "step two"}
+	h.waitIdle(t, "p")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	count := 0
+	for {
+		select {
+		case message := <-h.tg.delivered:
+			if message.Text == "step two" {
+				count++
+			}
+		default:
+			if count != 1 {
+				t.Fatalf("delivered %d copies of the final message, want 1", count)
+			}
+			return
+		}
+	}
+}
+
+func TestCoalescedBurstPrefixesFirstAssistantMessage(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first"), update(2, "second"), update(3, "third")}
+	c := receive(t, h.r.calls)
+	if c.message == nil {
+		t.Fatal("runner has no assistant message callback")
+	}
+	if err := c.message("step one"); err != nil {
+		t.Fatal(err)
+	}
+	first := h.delivered(t, "step one")
+	if first.ReplyToMessageID != 3 {
+		t.Fatalf("first reply_to = %d, want last source 3", first.ReplyToMessageID)
+	}
+	if !strings.Contains(first.Text, "Handled 3 queued messages as one turn.") {
+		t.Fatalf("first text = %q", first.Text)
+	}
+	if err := c.message("step two"); err != nil {
+		t.Fatal(err)
+	}
+	second := h.delivered(t, "step two")
+	if strings.Contains(second.Text, "Handled") {
+		t.Fatalf("later message repeated the burst notice: %q", second.Text)
+	}
+	c.finish <- runner.Result{Text: "step two"}
+	h.waitIdle(t, "p")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStreamedMessageIsNotRepeatedBeforeTaskError(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	c := receive(t, h.r.calls)
+	if err := c.message("partial answer"); err != nil {
+		t.Fatal(err)
+	}
+	if streamed := h.delivered(t, "partial answer"); streamed.Text != "partial answer" {
+		t.Fatalf("streamed text = %q", streamed.Text)
+	}
+	c.finish <- runner.Result{Text: "partial answer", Err: errors.New("boom")}
+	notice := h.delivered(t, "Task stopped: boom")
+	if !strings.HasPrefix(notice.Text, "Task stopped: boom") || strings.Contains(notice.Text, "partial answer") {
+		t.Fatalf("notice = %q", notice.Text)
 	}
 	h.stop(t)
 	if h.err != nil {

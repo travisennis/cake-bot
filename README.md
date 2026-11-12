@@ -112,11 +112,11 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 
 Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
 
-Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows lane state; `/queue` shows the next job per lane.
+Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows lane state; `/queue` shows the next job per lane. Every non-empty assistant message cake streams is delivered as its own reply as the turn runs; the final `task_complete` text is not sent again when it matches the last delivered message.
 
 While a lane is busy, consecutive task messages coalesce when the lane frees up. The turn receives numbered parts in arrival order plus the instruction that later messages override earlier ones on conflict. A burst is one full-context cake turn, not one turn per message. `/new` is a barrier: it waits separately and splits a burst. Only the first message in a pending group is acknowledged, and a coalesced group never exceeds the per-lane cap. Set `lanes.coalesce` to `false` to run one turn per message.
 
-An edit to a message that is still waiting replaces that queued part. An edit to a message whose turn is already active is queued as a new task. A burst's final reply is threaded to its last source message and says how many messages it handled.
+An edit to a message that is still waiting replaces that queued part. An edit to a message whose turn is already active is queued as a new task. A burst's first reply is threaded to its last source message and says how many messages it handled.
 
 A failed turn holds its lane and keeps pending follow-ups. While a lane is held, new tasks and `/new` for it are refused. `/continue` releases the lane and runs its pending messages without retrying the failed turn; `/cancel` drops them instead. After a restart, an interrupted active turn is reported and its lane is held; the active turn is never automatically rerun. Completed file changes remain. `/retry` resends only failed or uncertain Telegram replies, not cake work. Cancellation does not undo completed changes.
 
@@ -158,14 +158,14 @@ session; the bridge stays silent. Above it, the compactor appends one
 checkpoint in place and **keeps the session id**. The next queued turn then
 resumes the same conversation with the compacted context.
 
-Compaction is serialized with turns. The turn's reply is queued first, so it
-delivers while compaction runs, but the bridge does not start that lane's next
-cake process or `/new` until the compactor settles. Other project lanes can
-continue. `/status` shows the lane as `compacting`; `/cancel` stops the
-compactor and clears queued follow-ups. A successful compaction produces one
-line with the estimated before/after token counts. A no-op is silent. A failure
-produces a warning and leaves the conversation unchanged; the turn itself still
-succeeds.
+Compaction is serialized with turns. The turn's replies are queued as they
+are produced, so they deliver while compaction runs, but the bridge does not
+start that lane's next cake process or `/new` until the compactor settles.
+Other project lanes can continue. `/status` shows the lane as `compacting`;
+`/cancel` stops the compactor and clears queued follow-ups. A successful
+compaction produces one line with the estimated before/after token counts. A
+no-op is silent. A failure produces a warning and leaves the conversation
+unchanged; the turn itself still succeeds.
 
 The bridge never passes summary model, profile, or reasoning-effort overrides.
 The compactor uses its own defaults and cake's normal configuration. It inherits
@@ -240,11 +240,11 @@ State uses private files, atomic writes with fsync, and a process-lifetime advis
 
 Incoming update offsets and queued tasks are persisted together before polling acknowledges them. The active task is persisted before launch, and its session ID is saved when cake reports it. State records every project lane and its pending jobs. After a restart, an interrupted active task is reported, its lane is held, and its pending follow-ups are retained for `/continue` or `/cancel`; the active task is **never automatically rerun**. If no active task was interrupted, pending lane work resumes. Already completed file changes remain. A hard kill of the bridge can leave its cake process alive; inspect local processes/work before restarting work in that case. Graceful shutdown waits for process cleanup.
 
-Replies are plain text, split into individually persisted chunks of at most 4096 UTF-16 units. Telegram rate-limit responses get bounded retries. Other failures or a crash during a send retain the chunk as failed/uncertain; `/status` shows the count and `/retry` explicitly resends it. Exactly-once delivery cannot be guaranteed after an ambiguous network failure, so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A permanently rejected chunk also stays available for explicit retry; inspect the local state/logs when necessary.
+Replies are plain text, split into individually persisted chunks of at most 4096 UTF-16 units. Each assistant message is added to the durable outbox before cake continues, so a restart can still deliver messages the turn already produced. Telegram rate-limit responses get bounded retries. Other failures or a crash during a send retain the chunk as failed/uncertain; `/status` shows the count and `/retry` explicitly resends it. Exactly-once delivery cannot be guaranteed after an ambiguous network failure, so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A permanently rejected chunk also stays available for explicit retry; inspect the local state/logs when necessary.
 
 Ordinary pending lane work resumes after a restart if no task was interrupted and no lane was already held. A held lane waits for `/continue`; `/cancel` drops its queue instead. Keep the private state file: deleting it loses conversation bindings, lane queues, and deduplication progress. Corrupt state fails closed. Telegram only retains unreceived updates for up to 24 hours. [Bot API](https://core.telegram.org/bots/api#getting-updates)
 
-The adapter reads final `task_complete` output and does not forward reasoning or tool logs. Event size is capped at 64 MiB, so unusually large stream events (such as embedded images) stop the run with an error. Cake's execution failures are checked in its final event even when its process exits zero. No new approval mechanism is introduced: cake's existing tool and sandbox policies remain in effect.
+The adapter forwards every non-empty assistant `message` record from stream-json and does not forward reasoning or tool logs. It uses final `task_complete` output for the turn outcome and does not repeat text that was already delivered as the last assistant message. Event size is capped at 64 MiB, so unusually large stream events (such as embedded images) stop the run with an error. Cake's execution failures are checked in its final event even when its process exits zero. No new approval mechanism is introduced: cake's existing tool and sandbox policies remain in effect.
 
 ## Verification
 

@@ -42,9 +42,10 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// Run returns only the final task result. Intermediate reasoning and tool events
-// are deliberately ignored. onSession runs before any further event is read.
-func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession func(string) error) Result {
+// Run returns the final task result. Every non-empty assistant message is
+// passed to onAssistant as it arrives; reasoning and tool events are
+// deliberately ignored. onSession runs before any further event is read.
+func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession, onAssistant func(string) error) Result {
 	result := Result{SessionID: sessionID}
 	if err := ctx.Err(); err != nil {
 		result.Err = err
@@ -130,6 +131,8 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 				Subtype   string          `json:"subtype"`
 				IsError   bool            `json:"is_error"`
 				Result    string          `json:"result"`
+				Role      string          `json:"role"`
+				Content   string          `json:"content"`
 				Error     json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
@@ -148,6 +151,13 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 				if onSession != nil {
 					if err := onSession(event.SessionID); err != nil {
 						out.Err = fmt.Errorf("persist cake session: %w", err)
+						stop()
+					}
+				}
+			case "message":
+				if event.Role == "assistant" && strings.TrimSpace(event.Content) != "" && onAssistant != nil {
+					if err := onAssistant(event.Content); err != nil {
+						out.Err = fmt.Errorf("deliver cake message: %w", err)
 						stop()
 					}
 				}

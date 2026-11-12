@@ -21,7 +21,7 @@ type Telegram interface {
 	SendMessage(context.Context, int64, string, int64) ([]telegram.Message, error)
 }
 type Runner interface {
-	Run(context.Context, string, string, string, func(string) error) runner.Result
+	Run(context.Context, string, string, string, func(string) error, func(string) error) runner.Result
 }
 type Compactor interface {
 	Compact(context.Context, compact.Options) compact.Result
@@ -43,6 +43,11 @@ type sessionRequest struct {
 	id   string
 	ack  chan error
 }
+type messageEvent struct {
+	lane string
+	text string
+	ack  chan error
+}
 type jobRun struct {
 	lane        string
 	job         state.Job
@@ -50,6 +55,8 @@ type jobRun struct {
 	cancel      context.CancelFunc
 	canceling   bool
 	interrupted bool
+	streamed    bool
+	lastText    string
 }
 type compactionRun struct {
 	lane      string
@@ -137,6 +144,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	results := make(chan jobResult)
 	compactions := make(chan compactionResult)
 	sessions := make(chan sessionRequest)
+	messages := make(chan messageEvent)
 	deliveries := make(chan deliveryResult, 1)
 	s := &scheduler{
 		running:    make(map[string]*jobRun),
@@ -170,7 +178,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			s.interrupt()
 		}
 		if !stopping {
-			if err := b.schedule(workCtx, d, s, sessions, results); err != nil {
+			if err := b.schedule(workCtx, d, s, sessions, messages, results); err != nil {
 				return err
 			}
 		}
@@ -230,6 +238,30 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+		case ev := <-messages:
+			run := s.running[ev.lane]
+			if run == nil {
+				ev.ack <- fmt.Errorf("assistant message for inactive lane %q", ev.lane)
+				continue
+			}
+			if stopping || run.canceling || run.interrupted {
+				ev.ack <- nil
+				continue
+			}
+			text := ev.text
+			if !run.streamed {
+				run.streamed = true
+				if count := jobMessageCount(run.job); count > 1 {
+					text = fmt.Sprintf("Handled %d queued messages as one turn.\n\n%s", count, text)
+				}
+			}
+			run.lastText = ev.text
+			b.replyTo(b.replyChat(run.job.ChatID), text, run.job.ReplyToMessageID, run.job.Project)
+			if err := b.Store.Save(); err != nil {
+				ev.ack <- err
+				return err
+			}
+			ev.ack <- nil
 		case got := <-results:
 			run := s.running[got.lane]
 			if run == nil {
@@ -254,6 +286,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			sessionID := d.Sessions[job.Project]
 			text := got.result.Text
+			if run.streamed && strings.TrimSpace(text) == strings.TrimSpace(run.lastText) {
+				text = ""
+			}
 			held := false
 			if got.result.Err != nil {
 				if text != "" {
@@ -266,13 +301,15 @@ func (b *Bridge) Run(ctx context.Context) error {
 					text += fmt.Sprintf("\nProject %s is held. Use /continue %s to resume its queued messages or /cancel %s to drop them.", job.Project, job.Project, job.Project)
 				}
 			}
-			if text == "" {
+			if text == "" && !run.streamed {
 				text = "Cake finished without a text response."
 			}
-			if count := jobMessageCount(job); count > 1 {
+			if count := jobMessageCount(job); count > 1 && !run.streamed {
 				text = fmt.Sprintf("Handled %d queued messages as one turn.\n\n%s", count, text)
 			}
-			b.replyTo(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.Project)
+			if text != "" {
+				b.replyTo(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.Project)
+			}
 			shouldCompact := !stopping && !held && !run.canceling && got.result.Err == nil && b.Config.Compaction.Enabled && sessionID != ""
 			if shouldCompact {
 				// Keep the active job and its context alive until the compactor
@@ -346,7 +383,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 // schedule processes queued /new barriers and starts ready prompt jobs. The
 // scheduler keeps at most one job per lane and at most the configured global
 // cap, choosing ready lanes round-robin.
-func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, results chan<- jobResult) error {
+func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, messages chan<- messageEvent, results chan<- jobResult) error {
 	for {
 		if err := b.dispatchControl(d, s); err != nil {
 			return err
@@ -379,6 +416,19 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 				}
 				select {
 				case err := <-req.ack:
+					return err
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+			}, func(text string) error {
+				ev := messageEvent{lane: name, text: text, ack: make(chan error, 1)}
+				select {
+				case messages <- ev:
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+				select {
+				case err := <-ev.ack:
 					return err
 				case <-jobCtx.Done():
 					return jobCtx.Err()
