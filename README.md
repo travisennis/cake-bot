@@ -209,13 +209,25 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.c
 
 Stop the foreground instance first. The example plist uses Trav's paths and starts at login, restarting the bridge after an unexpected exit. It reads the token from the private file; the plist contains no token. It sets PATH for common Homebrew, Cargo, and `~/bin` tools. Add any environment variables cake needs to the service environment, or use cake's normal stored credentials. launchd does not source your shell startup files. Logs go to the dedicated Application Support directory.
 
-Stop/unload:
+Rebuild, install, and restart after a binary update:
+
+```sh
+just install
+just restart
+```
+
+`just restart` restarts the loaded service, or loads it again if a previous
+`bootout` removed it. It uses the installed LaunchAgent plist, preserving local
+configuration. Installing a binary alone does not replace the running process.
+Restart when the bridge is idle to avoid interrupting active cake work.
+
+Stop/unload (this removes the service from launchd; it is not a restart):
 
 ```sh
 launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
 ```
 
-Restart after a binary/configuration update:
+Restart a service that is already loaded after a binary/configuration update:
 
 ```sh
 launchctl kickstart -k "gui/$(id -u)/com.travisennis.cake-telegram"

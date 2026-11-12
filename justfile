@@ -17,3 +17,15 @@ check:
 
 install:
     go build -o "{{env_var('HOME')}}/bin/cake-telegram" ./cmd/cake-telegram
+
+# Restart the installed bridge, loading it again if it was booted out.
+restart:
+    #!/bin/sh
+    set -eu
+    domain="gui/$(id -u)"
+    service="$domain/com.travisennis.cake-telegram"
+    if launchctl print "$service" >/dev/null 2>&1; then
+        launchctl kickstart -k "$service"
+    else
+        launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
+    fi
