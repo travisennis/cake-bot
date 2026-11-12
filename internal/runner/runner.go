@@ -132,7 +132,7 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 				IsError   bool            `json:"is_error"`
 				Result    string          `json:"result"`
 				Role      string          `json:"role"`
-				Content   string          `json:"content"`
+				Content   json.RawMessage `json:"content"`
 				Error     json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
@@ -155,8 +155,21 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 					}
 				}
 			case "message":
-				if event.Role == "assistant" && strings.TrimSpace(event.Content) != "" && onAssistant != nil {
-					if err := onAssistant(event.Content); err != nil {
+				if event.Role != "assistant" {
+					break
+				}
+				// Reasoning events use an array for content. Decode this field
+				// only for assistant messages, whose content is plain text.
+				var content string
+				if len(event.Content) > 0 {
+					if err := json.Unmarshal(event.Content, &content); err != nil {
+						out.Err = fmt.Errorf("invalid cake assistant content: %w", err)
+						stop()
+						break
+					}
+				}
+				if strings.TrimSpace(content) != "" && onAssistant != nil {
+					if err := onAssistant(content); err != nil {
 						out.Err = fmt.Errorf("deliver cake message: %w", err)
 						stop()
 					}

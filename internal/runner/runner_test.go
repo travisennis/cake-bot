@@ -46,6 +46,7 @@ func TestFailures(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"missing", `printf '%s\n' '{"type":"task_start","session_id":"s"}'`, "without task_complete"},
 		{"malformed", `echo broken`, "invalid cake stream"},
+		{"assistant array", `printf '%s\n' '{"type":"message","role":"assistant","content":[]}'`, "invalid cake assistant content"},
 		{"exit", `printf '%s\n' '{"type":"task_complete","subtype":"success","result":"ok"}'; exit 2`, "cake exited"},
 		{"task", `printf '%s\n' '{"type":"task_complete","subtype":"error","is_error":true,"error":"provider failed"}'`, "provider failed"},
 		{"large", `head -c 67108865 /dev/zero | tr '\000' x`, "event exceeds 64 MiB limit"},
@@ -56,6 +57,26 @@ func TestFailures(t *testing.T) {
 				t.Fatalf("got %+v; want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRunIgnoresStructuredReasoningContent(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"structured"}' \
+ '{"type":"reasoning","content":[{"type":"reasoning_text","text":"private reasoning"}],"summary":[{"type":"summary_text","text":"private summary"}]}' \
+ '{"type":"message","role":"user","content":[{"type":"text","text":"ignore user"}]}' \
+ '{"type":"message","role":"assistant","content":"visible answer"}' \
+ '{"type":"task_complete","session_id":"structured","subtype":"success","result":"visible answer"}'`)
+	var messages []string
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, func(text string) error {
+		messages = append(messages, text)
+		return nil
+	})
+	if got.Err != nil || got.SessionID != "structured" || got.Text != "visible answer" {
+		t.Fatalf("got %+v", got)
+	}
+	if want := []string{"visible answer"}; !reflect.DeepEqual(messages, want) {
+		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
 func TestCallbackFailureCancels(t *testing.T) {
