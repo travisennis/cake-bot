@@ -276,6 +276,15 @@ func editUpdate(id, messageID int64, text string) telegram.Update {
 func disableCoalescing(b *Bridge) {
 	b.Config.Lanes.Coalesce = false
 }
+func contextMismatchResult(sessionID string) runner.Result {
+	stderr := "Session context mismatch: context for session " + sessionID + " changed since it was created:\n  agents_files: ./AGENTS.md:old -> ./AGENTS.md:new\nStart a new session for a permanent context change."
+	return runner.Result{
+		SessionID: sessionID,
+		ExitCode:  3,
+		Stderr:    stderr,
+		Err:       errors.New("cake stream ended without task_complete (stderr: " + stderr + ")"),
+	}
+}
 func assertNoCalls(t *testing.T, h *harness) {
 	t.Helper()
 	select {
@@ -941,6 +950,104 @@ func TestStatusAndQueueReportEveryLane(t *testing.T) {
 	h.sentAll(t, "a: active", "b: 1 pending", "c: held, 1 pending")
 	h.tg.updates <- []telegram.Update{update(6, "/queue")}
 	h.sentAll(t, "b: 1 pending, next: b task", "c: 1 pending, next: held task")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.Sessions["p"] = "stale"
+	}, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	p1 := receive(t, h.r.calls)
+	if p1.id != "stale" {
+		t.Fatalf("p1 id = %q", p1.id)
+	}
+	h.tg.updates <- []telegram.Update{update(2, "p2")}
+	h.sent(t, "Queued for p.")
+
+	p1.finish <- contextMismatchResult("stale")
+	h.sentAll(t, "saved session was cleared", "Project p is held")
+	if _, ok := h.b.Store.Data.Sessions["p"]; ok {
+		t.Fatalf("saved session was not cleared: %#v", h.b.Store.Data.Sessions)
+	}
+
+	// /cancel drops pending work and unholds, but the cleared session must
+	// make the next task start fresh instead of resuming the rejected ID.
+	h.tg.updates <- []telegram.Update{update(3, "/cancel p")}
+	h.sent(t, "No active task in p")
+	h.tg.updates <- []telegram.Update{update(4, "p3")}
+	p3 := receive(t, h.r.calls)
+	if p3.id != "" || p3.prompt != "p3" {
+		t.Fatalf("p3 call = %+v; want fresh conversation", p3)
+	}
+	p3.finish <- runner.Result{Text: "p3 done"}
+	h.sent(t, "p3 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestContextMismatchContinueRunsQueuedWorkFresh(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.Sessions["p"] = "stale"
+	}, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	p1 := receive(t, h.r.calls)
+	if p1.id != "stale" {
+		t.Fatalf("p1 id = %q", p1.id)
+	}
+
+	h.tg.updates <- []telegram.Update{update(2, "/new p")}
+	h.sent(t, "Queued /new for p")
+	h.tg.updates <- []telegram.Update{update(3, "p2")}
+	h.sent(t, "Queued for p.")
+
+	p1.finish <- contextMismatchResult("stale")
+	h.sentAll(t, "saved session was cleared", "Project p is held")
+
+	h.tg.updates <- []telegram.Update{update(4, "/continue p")}
+	h.sent(t, "Project p resumed")
+	h.sent(t, "Started a fresh conversation in p.")
+	p2 := receive(t, h.r.calls)
+	if p2.id != "" || p2.prompt != "p2" {
+		t.Fatalf("p2 call = %+v; want fresh conversation", p2)
+	}
+	p2.finish <- runner.Result{Text: "p2 done"}
+	h.sent(t, "p2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestOtherInputErrorKeepsSavedSession(t *testing.T) {
+	h := newHarness(t, func(d *state.Data) {
+		d.Sessions["p"] = "saved"
+	}, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	p1 := receive(t, h.r.calls)
+	if p1.id != "saved" {
+		t.Fatalf("p1 id = %q", p1.id)
+	}
+	p1.finish <- runner.Result{SessionID: "saved", ExitCode: 3, Stderr: "different input error", Err: errors.New("cake failed")}
+	h.sent(t, "Project p is held")
+	if got := h.b.Store.Data.Sessions["p"]; got != "saved" {
+		t.Fatalf("session after unrelated input error = %q, want saved", got)
+	}
+
+	h.tg.updates <- []telegram.Update{update(2, "/cancel p")}
+	h.sent(t, "No active task in p")
+	h.tg.updates <- []telegram.Update{update(3, "p2")}
+	p2 := receive(t, h.r.calls)
+	if p2.id != "saved" || p2.prompt != "p2" {
+		t.Fatalf("p2 call = %+v; want saved session retained", p2)
+	}
+	p2.finish <- runner.Result{Text: "p2 done"}
+	h.sent(t, "p2 done")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)

@@ -281,7 +281,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 				break
 			}
 			job := *lane.Active
-			if got.result.SessionID != "" {
+			mismatch := got.result.ContextMismatch()
+			if mismatch {
+				delete(d.Sessions, job.Project)
+				b.Logger.Printf("session context mismatch for project %s; cleared saved session", job.Project)
+			} else if got.result.SessionID != "" {
 				d.Sessions[job.Project] = got.result.SessionID
 			}
 			sessionID := d.Sessions[job.Project]
@@ -295,6 +299,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 					text += "\n\n"
 				}
 				text += "Task stopped: " + got.result.Err.Error()
+				if mismatch {
+					text += fmt.Sprintf("\nCake could not resume the saved conversation because its project context changed. The saved session was cleared; the next task in %s will start a fresh conversation.", job.Project)
+				}
 				if !run.canceling {
 					lane.Held = true
 					held = true

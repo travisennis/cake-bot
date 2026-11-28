@@ -17,10 +17,32 @@ import (
 )
 
 type Runner struct{ Binary string }
+
+// Result is the terminal state of one cake turn. ExitCode is -1 when cake
+// never produced a process exit status. Stderr is bounded and trimmed.
 type Result struct {
 	SessionID string
 	Text      string
+	Stderr    string
+	ExitCode  int
+	Canceled  bool
 	Err       error
+}
+
+const (
+	inputErrorExitCode    = 3
+	contextMismatchStderr = "Session context mismatch: context for session "
+)
+
+// ContextMismatch reports whether cake rejected a resume because the
+// session's context identity changed. Exit code 3 alone is not enough: other
+// input errors share it, so the stable prefix of cake's diagnostic is also
+// required. The warning-only strict-drift diagnostic is excluded.
+func (r Result) ContextMismatch() bool {
+	return r.ExitCode == inputErrorExitCode &&
+		!r.Canceled &&
+		strings.Contains(r.Stderr, contextMismatchStderr) &&
+		!strings.Contains(r.Stderr, "--strict-context-drift")
 }
 
 // Tool events can contain base64 images even though the bridge ignores them.
@@ -46,8 +68,9 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // passed to onAssistant as it arrives; reasoning and tool events are
 // deliberately ignored. onSession runs before any further event is read.
 func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession, onAssistant func(string) error) Result {
-	result := Result{SessionID: sessionID}
+	result := Result{SessionID: sessionID, ExitCode: -1}
 	if err := ctx.Err(); err != nil {
+		result.Canceled = true
 		result.Err = err
 		return result
 	}
@@ -231,13 +254,23 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 	}
 	stderrR.Close()
 	<-stderrDone
+	result.Stderr = strings.TrimSpace(string(stderr.data))
+	if waitErr == nil {
+		result.ExitCode = 0
+	} else {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			result.ExitCode = exitErr.ExitCode()
+		}
+	}
 	if ctx.Err() != nil {
+		result.Canceled = true
 		result.Err = ctx.Err()
 	} else if waitErr != nil && result.Err == nil {
 		result.Err = fmt.Errorf("cake exited: %w", waitErr)
 	}
-	if result.Err != nil && len(stderr.data) > 0 {
-		result.Err = fmt.Errorf("%w (stderr: %s)", result.Err, strings.TrimSpace(string(stderr.data)))
+	if result.Err != nil && result.Stderr != "" {
+		result.Err = fmt.Errorf("%w (stderr: %s)", result.Err, result.Stderr)
 	}
 	return result
 }

@@ -60,6 +60,43 @@ func TestFailures(t *testing.T) {
 	}
 }
 
+func TestContextMismatchClassification(t *testing.T) {
+	const detail = contextMismatchStderr + "s changed since it was created"
+	for _, tc := range []struct {
+		name   string
+		result Result
+		want   bool
+	}{
+		{"mismatch", Result{ExitCode: 3, Stderr: detail}, true},
+		{"strict drift warning", Result{ExitCode: 3, Stderr: detail + "\nUse --strict-context-drift to allow warnings."}, false},
+		{"other input error", Result{ExitCode: 3, Stderr: "Session context mismatch is not present"}, false},
+		{"other exit code", Result{ExitCode: 1, Stderr: detail}, false},
+		{"canceled", Result{ExitCode: 3, Stderr: detail, Canceled: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.result.ContextMismatch(); got != tc.want {
+				t.Fatalf("ContextMismatch() = %v, want %v for %+v", got, tc.want, tc.result)
+			}
+		})
+	}
+}
+
+func TestRunContextMismatchCapturesOutcome(t *testing.T) {
+	r := fake(t, `printf '%s\n' 'Session context mismatch: context for session prior changed since it was created:' >&2
+ exit 3
+`)
+	got := r.Run(context.Background(), t.TempDir(), "prior", "hello", nil, nil)
+	if got.SessionID != "prior" || got.ExitCode != 3 || got.Canceled {
+		t.Fatalf("got %+v; want rejected prior session with exit 3", got)
+	}
+	if got.Err == nil || !strings.Contains(got.Stderr, contextMismatchStderr) {
+		t.Fatalf("got %+v; want stderr diagnostic", got)
+	}
+	if !got.ContextMismatch() {
+		t.Fatalf("ContextMismatch() = false for %+v", got)
+	}
+}
+
 func TestRunIgnoresStructuredReasoningContent(t *testing.T) {
 	r := fake(t, `printf '%s\n' \
  '{"type":"task_start","session_id":"structured"}' \
@@ -103,7 +140,7 @@ func TestCancellationKillsIgnoringProcess(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	got := r.Run(ctx, t.TempDir(), "", "", func(string) error { cancel(); return nil }, nil)
-	if !errors.Is(got.Err, context.Canceled) || time.Since(start) > 4*time.Second {
+	if !errors.Is(got.Err, context.Canceled) || !got.Canceled || time.Since(start) > 4*time.Second {
 		t.Fatalf("got %+v after %s", got, time.Since(start))
 	}
 }
