@@ -7,7 +7,7 @@ decision-makers: Travis Ennis
 
 ## Context and Problem Statement
 
-`cake-telegram` runs one cake process per message and resumes the saved session
+`cake-bot` runs one cake process per message and resumes the saved session
 UUID. A long conversation keeps resending a growing transcript until the
 provider rejects the request. `cake-repl` already solves this with the external
 `cake-compact` wrapper, which appends an in-place checkpoint through

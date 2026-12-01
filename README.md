@@ -1,4 +1,4 @@
-# cake-telegram
+# cake-bot
 
 A personal Telegram front end for the [cake CLI](https://github.com/travisennis/cake). Send a task from your phone, let cake work in a configured directory on your computer, and continue the conversation by replying.
 
@@ -11,12 +11,48 @@ Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executa
 ```sh
 just hooks
 just build
-# Or: go build -o bin/cake-telegram ./cmd/cake-telegram
+# Or: go build -o bin/cake-bot ./cmd/cake-bot
 ```
 
-The executable is `bin/cake-telegram`. `just install` builds it into `~/bin`.
+The executable is `bin/cake-bot`. `just install` builds it into `~/bin`.
 Run `just hooks` once per clone to install the `commit-msg` hook that requires
 Conventional Commits.
+
+## Renaming from cake-telegram
+
+An existing `cake-telegram` install keeps its old binary, LaunchAgent, and
+data directory until they are moved by hand:
+
+1. Unload and remove the old LaunchAgent, if present:
+
+   ```sh
+   launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist" 2>/dev/null || true
+   rm -f "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
+   ```
+
+2. Move the private data directory:
+
+   ```sh
+   mv "$HOME/Library/Application Support/cake-telegram" "$HOME/Library/Application Support/cake-bot"
+   ```
+
+   Update `state_path` and any explicit config or token paths in `config.json`
+   to the new directory.
+
+3. Install the renamed binary and service:
+
+   ```sh
+   just install
+   cp examples/com.travisennis.cake-bot.plist "$HOME/Library/LaunchAgents/"
+   plutil -lint "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
+   ```
+
+4. After the new service answers `/status`, remove the old binary:
+
+   ```sh
+   rm ~/bin/cake-telegram
+   ```
 
 ## First-time setup on Trav's Mac
 
@@ -24,18 +60,18 @@ Conventional Commits.
 2. Store the token locally, outside the checkout. These commands prompt for it without displaying it or putting it in shell history (run in zsh):
 
    ```sh
-   mkdir -p "$HOME/Library/Application Support/cake-telegram"
-   chmod 700 "$HOME/Library/Application Support/cake-telegram"
+   mkdir -p "$HOME/Library/Application Support/cake-bot"
+   chmod 700 "$HOME/Library/Application Support/cake-bot"
    read -rs 'bot_token?Bot token: '; echo
-   (umask 077; printf '%s' "$bot_token" > "$HOME/Library/Application Support/cake-telegram/bot-token")
+   (umask 077; printf '%s' "$bot_token" > "$HOME/Library/Application Support/cake-bot/bot-token")
    unset bot_token
    ```
 
 3. Discover your numeric Telegram user ID:
 
    ```sh
-   ./bin/cake-telegram -discover-owner \
-     -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
+   ./bin/cake-bot -discover-owner \
+     -token-file "$HOME/Library/Application Support/cake-bot/bot-token"
    ```
 
    Open your new bot and send **`/start`** in its private chat. The command prints sender IDs; use your own. This command does not run cake. It leaves the matching update pending, so use `/start`, not a task or a test sentence. Do not run discovery while the bridge is running. If other people have messaged the bot, ensure you select your own ID.
@@ -43,8 +79,8 @@ Conventional Commits.
 4. Copy and edit the configuration:
 
    ```sh
-   cp examples/config.json "$HOME/Library/Application Support/cake-telegram/config.json"
-   chmod 600 "$HOME/Library/Application Support/cake-telegram/config.json"
+   cp examples/config.json "$HOME/Library/Application Support/cake-bot/config.json"
+   chmod 600 "$HOME/Library/Application Support/cake-bot/config.json"
    ```
 
    Replace `owner_id` with your ID. The example already selects `/Users/travisennis/Projects/cake/cake` and `/Users/travisennis/bin/cake`. Add other project aliases as desired. It also shows the default `lanes` and `routing` settings; edit them only if you want concurrent lanes, a different pending cap, or to disable reply/prefix routing. Project paths must be absolute existing directories. The saved state is tied to the owner and project paths; changing an existing binding requires a separate `state_path` to avoid mixing conversations.
@@ -52,10 +88,10 @@ Conventional Commits.
 5. Validate, then run in the foreground:
 
    ```sh
-   ./bin/cake-telegram -config "$HOME/Library/Application Support/cake-telegram/config.json" -check
-   ./bin/cake-telegram \
-     -config "$HOME/Library/Application Support/cake-telegram/config.json" \
-     -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
+   ./bin/cake-bot -config "$HOME/Library/Application Support/cake-bot/config.json" -check
+   ./bin/cake-bot \
+     -config "$HOME/Library/Application Support/cake-bot/config.json" \
+     -token-file "$HOME/Library/Application Support/cake-bot/bot-token"
    ```
 
    `-check` validates configuration and resolves the cake executable (and `cake-compact` when compaction is enabled) without contacting Telegram or calling a model. Send `/status` to test connectivity without invoking cake. Sending ordinary text starts a real task using your normal cake provider and quota.
@@ -63,8 +99,8 @@ Conventional Commits.
    To print the resolved non-secret configuration without reading the token, contacting Telegram, or checking executables:
 
    ```sh
-   ./bin/cake-telegram \
-     -config "$HOME/Library/Application Support/cake-telegram/config.json" \
+   ./bin/cake-bot \
+     -config "$HOME/Library/Application Support/cake-bot/config.json" \
      -show-config
    ```
 
@@ -73,8 +109,8 @@ Conventional Commits.
    To check the bot credentials and identity without polling, sending a message, or loading project configuration:
 
    ```sh
-   ./bin/cake-telegram -check-bot \
-     -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
+   ./bin/cake-bot -check-bot \
+     -token-file "$HOME/Library/Application Support/cake-bot/bot-token"
    ```
 
    `-check-bot` reads the token file in-process, calls `getMe` with a 15-second timeout, and prints `username` plus Telegram's `has_topics_enabled` and `allows_users_to_create_topics` fields. Those topic fields are diagnostic only; the bridge does not implement topic routing. The command never prints the token.
@@ -82,8 +118,8 @@ Conventional Commits.
    To verify which build a binary contains without loading configuration, reading the token, contacting Telegram, or running cake:
 
    ```sh
-   ./bin/cake-telegram -version
-   ~/bin/cake-telegram -version
+   ./bin/cake-bot -version
+   ~/bin/cake-bot -version
    ```
 
    Both should report the same `revision` as `git rev-parse HEAD`; `modified` should be `false` when the checkout was clean at build time. Compare the checkout and deployed binaries directly after an install.
@@ -202,9 +238,9 @@ After the foreground `/status` test succeeds:
 ```sh
 just install
 mkdir -p "$HOME/Library/LaunchAgents"
-cp examples/com.travisennis.cake-telegram.plist "$HOME/Library/LaunchAgents/"
-plutil -lint "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
+cp examples/com.travisennis.cake-bot.plist "$HOME/Library/LaunchAgents/"
+plutil -lint "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
 ```
 
 Stop the foreground instance first. The example plist uses Trav's paths and starts at login, restarting the bridge after an unexpected exit. It reads the token from the private file; the plist contains no token. It sets PATH for common Homebrew, Cargo, and `~/bin` tools. Add any environment variables cake needs to the service environment, or use cake's normal stored credentials. launchd does not source your shell startup files. Logs go to the dedicated Application Support directory.
@@ -224,13 +260,13 @@ Restart when the bridge is idle to avoid interrupting active cake work.
 Stop/unload (this removes the service from launchd; it is not a restart):
 
 ```sh
-launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
+launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
 ```
 
 Restart a service that is already loaded after a binary/configuration update:
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/com.travisennis.cake-telegram"
+launchctl kickstart -k "gui/$(id -u)/com.travisennis.cake-bot"
 ```
 
 For Linux, use the same executable with a user systemd service and absolute config/token paths. The default configuration directory comes from Go's `os.UserConfigDir` (`$XDG_CONFIG_HOME` or `~/.config` on Linux); explicit paths work on both systems.

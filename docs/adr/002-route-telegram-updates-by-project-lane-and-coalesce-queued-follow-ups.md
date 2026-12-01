@@ -7,7 +7,7 @@ decision-makers: Travis Ennis
 
 ## Context and Problem Statement
 
-`cake-telegram` has one global queue and one active job. Every message is bound
+`cake-bot` has one global queue and one active job. Every message is bound
 to the selected project at enqueue time, one cake process runs across all
 projects, and `/project` and `/new` refuse while any work is active or queued.
 A failed turn clears every queued follow-up. The bridge cannot inspect the
@@ -61,7 +61,7 @@ spending a separate cake turn per message.
 ## Decision Outcome
 
 Adopt a lane scheduler, deterministic project routing, and per-lane queue
-coalescing, all inside `cake-telegram`. No cake core change is required.
+coalescing, all inside `cake-bot`. No cake core change is required.
 
 ### Lane model
 
@@ -174,12 +174,12 @@ fail closed as they do today.
 
 The bot's topic capability must be recorded before enabling `topics: "auto"`.
 `getMe` was not reachable from the authoring shell because the token lives
-under `~/Library/Application Support/cake-telegram` and the Cake sandbox denies
+under `~/Library/Application Support/cake-bot` and the Cake sandbox denies
 that path. Build the bridge and run its diagnostic from a normal terminal:
 
 ```sh
-./bin/cake-telegram -check-bot \
-  -token-file "$HOME/Library/Application Support/cake-telegram/bot-token"
+./bin/cake-bot -check-bot \
+  -token-file "$HOME/Library/Application Support/cake-bot/bot-token"
 ```
 
 `-check-bot` reads the token file in-process, calls `getMe` with a 15-second

@@ -98,7 +98,7 @@ func Load(path string) (Config, error) {
 		if err != nil {
 			return c, err
 		}
-		c.StatePath = filepath.Join(dir, "cake-telegram", "state.json")
+		c.StatePath = filepath.Join(dir, "cake-bot", "state.json")
 	}
 	if !filepath.IsAbs(c.StatePath) {
 		return c, errors.New("state_path must be absolute")

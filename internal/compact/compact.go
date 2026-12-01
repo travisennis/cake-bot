@@ -1,5 +1,5 @@
 // Package compact runs the external cake-compact binary and decodes its
-// one-document result. It is the only place cake-telegram invokes the
+// one-document result. It is the only place cake-bot invokes the
 // compactor: the compactor is an external process with a documented JSON
 // contract, and the bridge never reads or writes cake session files itself.
 package compact

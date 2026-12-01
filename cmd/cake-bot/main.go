@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/travisennis/cake-telegram/internal/bridge"
-	"github.com/travisennis/cake-telegram/internal/compact"
-	"github.com/travisennis/cake-telegram/internal/config"
-	"github.com/travisennis/cake-telegram/internal/runner"
-	"github.com/travisennis/cake-telegram/internal/state"
-	"github.com/travisennis/cake-telegram/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/bridge"
+	"github.com/travisennis/cake-bot/internal/compact"
+	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/runner"
+	"github.com/travisennis/cake-bot/internal/state"
+	"github.com/travisennis/cake-bot/internal/telegram"
 )
 
 func main() {
@@ -35,7 +35,7 @@ func run() error {
 	configDir, configDirErr := os.UserConfigDir()
 	defaultConfig := ""
 	if configDirErr == nil {
-		defaultConfig = filepath.Join(configDir, "cake-telegram", "config.json")
+		defaultConfig = filepath.Join(configDir, "cake-bot", "config.json")
 	}
 	path := flag.String("config", defaultConfig, "configuration JSON path")
 	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
@@ -173,7 +173,7 @@ func run() error {
 	}
 	defer store.Close()
 	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}, Compactor: compact.Client{}}
-	log.Printf("cake-telegram ready; project %s", cfg.DefaultProject)
+	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
 }
 

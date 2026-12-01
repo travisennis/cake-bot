@@ -7,7 +7,7 @@ hooks:
     @echo "Installed .githooks (commit-msg)."
 
 build:
-    go build -o bin/cake-telegram ./cmd/cake-telegram
+    go build -o bin/cake-bot ./cmd/cake-bot
 
 check:
     python3 -B -m unittest discover -s examples/interaction-context -p 'test_*.py'
@@ -16,16 +16,16 @@ check:
     go build ./...
 
 install:
-    go build -o "{{env_var('HOME')}}/bin/cake-telegram" ./cmd/cake-telegram
+    go build -o "{{env_var('HOME')}}/bin/cake-bot" ./cmd/cake-bot
 
 # Restart the installed bridge, loading it again if it was booted out.
 restart:
     #!/bin/sh
     set -eu
     domain="gui/$(id -u)"
-    service="$domain/com.travisennis.cake-telegram"
+    service="$domain/com.travisennis.cake-bot"
     if launchctl print "$service" >/dev/null 2>&1; then
         launchctl kickstart -k "$service"
     else
-        launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/com.travisennis.cake-telegram.plist"
+        launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/com.travisennis.cake-bot.plist"
     fi

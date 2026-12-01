@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/travisennis/cake-telegram/internal/config"
-	"github.com/travisennis/cake-telegram/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/telegram"
 )
 
 func TestPrintBotInfoOnlyPrintsCapabilityFields(t *testing.T) {

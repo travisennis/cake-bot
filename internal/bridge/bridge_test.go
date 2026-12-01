@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/travisennis/cake-telegram/internal/compact"
-	"github.com/travisennis/cake-telegram/internal/config"
-	"github.com/travisennis/cake-telegram/internal/runner"
-	"github.com/travisennis/cake-telegram/internal/state"
-	"github.com/travisennis/cake-telegram/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/compact"
+	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/runner"
+	"github.com/travisennis/cake-bot/internal/state"
+	"github.com/travisennis/cake-bot/internal/telegram"
 )
 
 const testOwner int64 = 123

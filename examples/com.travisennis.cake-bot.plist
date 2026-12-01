@@ -2,14 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.travisennis.cake-telegram</string>
+  <key>Label</key><string>com.travisennis.cake-bot</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/travisennis/bin/cake-telegram</string>
+    <string>/Users/travisennis/bin/cake-bot</string>
     <string>-config</string>
-    <string>/Users/travisennis/Library/Application Support/cake-telegram/config.json</string>
+    <string>/Users/travisennis/Library/Application Support/cake-bot/config.json</string>
     <string>-token-file</string>
-    <string>/Users/travisennis/Library/Application Support/cake-telegram/bot-token</string>
+    <string>/Users/travisennis/Library/Application Support/cake-bot/bot-token</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -19,7 +19,7 @@
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>ExitTimeOut</key><integer>15</integer>
-  <key>StandardOutPath</key><string>/Users/travisennis/Library/Application Support/cake-telegram/service.log</string>
-  <key>StandardErrorPath</key><string>/Users/travisennis/Library/Application Support/cake-telegram/service.log</string>
+  <key>StandardOutPath</key><string>/Users/travisennis/Library/Application Support/cake-bot/service.log</string>
+  <key>StandardErrorPath</key><string>/Users/travisennis/Library/Application Support/cake-bot/service.log</string>
 </dict>
 </plist>

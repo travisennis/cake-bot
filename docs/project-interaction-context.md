@@ -8,7 +8,7 @@ instructions in that project.
 
 ## How it works
 
-1. cake-telegram sets `CAKE_INTERACTION_CHANNEL=telegram` in every cake child,
+1. cake-bot sets `CAKE_INTERACTION_CHANNEL=telegram` in every cake child,
    including resumed conversations. It replaces any inherited channel value.
 2. A project `UserPromptSubmit` hook checks that marker and returns JSON with
    `additional_context`.
@@ -29,12 +29,12 @@ the channel-marker change (commit `63181f1` or later); restart an older running
 bridge after installing the updated executable.
 
 From the target project's root, copy these example files, replacing
-`/path/to/cake-telegram` with the location of this repository:
+`/path/to/cake-bot` with the location of this repository:
 
 ```sh
 mkdir -p .cake/hooks
-cp /path/to/cake-telegram/examples/interaction-context/interaction_context.py .cake/hooks/
-cp /path/to/cake-telegram/examples/interaction-context/telegram.md .cake/hooks/
+cp /path/to/cake-bot/examples/interaction-context/interaction_context.py .cake/hooks/
+cp /path/to/cake-bot/examples/interaction-context/telegram.md .cake/hooks/
 ```
 
 The Python command invokes the hook directly, so it does not need executable
@@ -43,7 +43,7 @@ permissions. The Markdown instructions are resolved beside the hook script.
 If the project has no `.cake/hooks.json`, copy the example:
 
 ```sh
-cp /path/to/cake-telegram/examples/interaction-context/hooks.json .cake/hooks.json
+cp /path/to/cake-bot/examples/interaction-context/hooks.json .cake/hooks.json
 ```
 
 **If a hook file already exists, merge the `UserPromptSubmit` entry into its
