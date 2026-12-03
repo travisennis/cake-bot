@@ -64,8 +64,12 @@ Migration unloads the old `com.travisennis.cake-telegram` LaunchAgent (or the
 `cake-telegram.service` user unit), moves the data directory to `.../cake-bot`,
 rewrites an explicit legacy `state_path`, preserves the token, projects, saved
 sessions, and lanes, and removes `cake-telegram` from the standard user install
-locations. If the new directory already has data, migration leaves both
-directories untouched rather than overwrite anything.
+locations. On macOS, environment variables in the old LaunchAgent's
+`EnvironmentVariables` dictionary are copied into the new private `env` file
+(except `PATH`, `TELEGRAM_BOT_TOKEN`, and `CAKE_INTERACTION_CHANNEL`) so a
+provider key does not disappear with the old service. If the new directory
+already has data, migration leaves both directories untouched rather than
+overwrite anything.
 
 After migration, open the bot and send `/status`; the new service should answer
 with the same projects and conversations. Remove any old binary outside the
@@ -92,18 +96,20 @@ standard locations yourself.
    (repeatable), or set a different default with `-default-project`. If `cake`
    is not on `PATH`, pass `-cake /path/to/cake`.
 
-   Setup writes the configuration, token, and state path under
-   `~/Library/Application Support/cake-bot` on macOS or `~/.config/cake-bot`
-   on Linux, with the directory at `0700` and the files at `0600`. It then
-   installs and starts a launchd or systemd user service. Pass
-   `-service=false` to configure only the foreground binary.
+   Setup writes the configuration, token, environment file, and state path
+   under `~/Library/Application Support/cake-bot` on macOS or
+   `~/.config/cake-bot` on Linux, with the directory at `0700` and the files
+   at `0600`. It then installs and starts a launchd or systemd user service.
+   Pass `-service=false` to configure only the foreground binary.
 
    For scripted setup, supply `-token-file`, `-owner-id`, `-project`, and
    `-service=false`; setup then makes no interactive prompts.
 
-3. Open the bot and send `/status`. This checks the service without invoking a
-   model. Ordinary text starts a real cake task with your configured provider
-   and quota.
+3. Add any provider keys cake reads from the environment to the private
+   `env` file next to `config.json`; see [Service environment](#service-environment).
+   Then open the bot and send `/status`. This checks the service without
+   invoking a model. Ordinary text starts a real cake task with your
+   configured provider and quota.
 
 ## Diagnostics
 
@@ -168,10 +174,13 @@ The release binary reports the tag in `version:` and the build revision in
 `revision:`; a local build reports its module version, which may be `(devel)`.
 
 A bot token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`;
-`-token-file` takes precedence and requires private file permissions. The token
-is never printed and that environment variable is removed from cake's child
-environment. The token file is still a local secret: keep it out of project
-directories and do not instruct cake to read it.
+`-token-file` takes precedence and requires private file permissions. When no
+`-token-file` is passed and `TELEGRAM_BOT_TOKEN` is unset, the bridge also tries
+`bot-token` next to the configuration file, so `cake-bot -check-bot` works
+against the installed token by default. The token is never printed and that
+environment variable is removed from cake's child environment. The token file
+is still a local secret: keep it out of project directories and do not instruct
+cake to read it.
 
 ## Conversation controls
 
@@ -340,9 +349,36 @@ cake-bot service restart
 On macOS the service log is `service.log` in the cake-bot configuration
 directory. On Linux use `journalctl --user -u cake-bot -f`; to keep the user
 service running after logout, enable lingering with `loginctl enable-linger
-"$USER"`. launchd and systemd do not source your shell startup files; add any
-environment variables cake needs to the service environment or use cake's
-normal stored credentials.
+"$USER"`.
+
+### Service environment
+
+launchd and systemd do not source your shell startup files. `setup` creates a
+private `env` file next to `config.json` and loads it into every cake and
+cake-compact process. Add one `KEY=VALUE` per line, for example:
+
+```sh
+$EDITOR "$CAKE_BOT_DIR/env"
+chmod 600 "$CAKE_BOT_DIR/env"
+# OPENCODE_ZEN_API_TOKEN=...
+cake-bot service restart
+```
+
+The file is created with mode `0600`; `-check` rejects a looser mode and
+`setup` or `service install` tightens it to `0600` with a message. Blank lines
+and lines beginning with `#` are ignored. Leading and trailing whitespace is
+trimmed from values, matching outer single or double quotes are removed, and
+`$` is not expanded. The bridge itself does not use this file, and
+`TELEGRAM_BOT_TOKEN` or `CAKE_INTERACTION_CHANNEL` placed there is removed from
+cake's child environment. The bot token stays in `bot-token` (or the token
+source you pass).
+
+`cake-bot setup` prints the exact `-check` and `-check-bot` commands, and
+`cake-bot -check` reports the environment file path and variable count without
+printing values. When cake fails because an environment variable is missing,
+the Telegram reply names the env file and asks you to restart the bridge.
+`service install` verifies that the service stayed loaded; if it reports a
+failure, read the service log before retrying.
 
 The generated service uses the path of the installed executable. Run
 `cake-bot service install` again after moving the binary or its configuration.
@@ -376,7 +412,7 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 just ci
 ```
 
-Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration. Setup, launchd/systemd service generation, and cake-telegram migration use temporary homes and fake command runners.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, loading the example configuration, private environment-file parsing and propagation, setup validation, and service liveness checks. Setup, launchd/systemd service generation, and cake-telegram migration use temporary homes and fake command runners.
 
 `just ci` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

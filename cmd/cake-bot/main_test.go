@@ -45,6 +45,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		"  zeta: /tmp/zeta\n" +
 		"default_project: alpha (initial selection)\n" +
 		"cake_binary: /opt/cake\n" +
+		"environment_file: /tmp/env\n" +
 		"state_path: /tmp/state.json\n" +
 		"lanes:\n" +
 		"  max_concurrent: 3\n" +

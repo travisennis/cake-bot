@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/envfile"
 	"github.com/travisennis/cake-bot/internal/telegram"
 )
 
@@ -107,6 +108,33 @@ func Run(opts Options, deps Deps) error {
 		}
 		fmt.Fprintf(deps.Out, "Configuration already exists: %s\n", opts.Paths.ConfigPath)
 		fmt.Fprintf(deps.Out, "Owner %d, %d project(s), default %s\n", cfg.OwnerID, len(cfg.Projects), cfg.DefaultProject)
+		if strings.TrimSpace(opts.CakeBinary) != "" {
+			resolved, err := resolveCakeBinary(opts.CakeBinary, deps)
+			if err != nil {
+				return err
+			}
+			if resolved != cfg.CakeBinary {
+				cfg.CakeBinary = resolved
+				if err := writeConfig(opts.Paths.ConfigPath, cfg); err != nil {
+					return err
+				}
+				fmt.Fprintf(deps.Out, "Updated cake executable: %s\n", resolved)
+			}
+		}
+		if _, err := resolveCakeBinary(cfg.CakeBinary, deps); err != nil {
+			return fmt.Errorf("existing configuration is not runnable: %w; rerun with -cake /path/to/cake", err)
+		}
+		if cfg.Compaction.Enabled {
+			if _, err := resolveExecutable("cake-compact", cfg.Compaction.Binary, "install cake-compact or disable compaction", deps); err != nil {
+				return fmt.Errorf("existing configuration cannot compact: %w", err)
+			}
+		}
+		if err := ensureEnvFile(opts.Paths.EnvPath(), deps.Out); err != nil {
+			return err
+		}
+		if err := reportEnvironment(deps.Out, opts.Paths.EnvPath()); err != nil {
+			return err
+		}
 		if opts.Service {
 			if err := installService(opts.Paths, deps); err != nil {
 				return err
@@ -178,6 +206,12 @@ func Run(opts Options, deps Deps) error {
 	loaded, err := config.Load(opts.Paths.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("validate new configuration: %w", err)
+	}
+	if err := ensureEnvFile(opts.Paths.EnvPath(), deps.Out); err != nil {
+		return err
+	}
+	if err := reportEnvironment(deps.Out, opts.Paths.EnvPath()); err != nil {
+		return err
 	}
 	if opts.Service {
 		if err := installService(opts.Paths, deps); err != nil {
@@ -281,18 +315,31 @@ func resolveProjects(opts Options, deps Deps) (map[string]string, string, error)
 }
 
 func resolveCakeBinary(candidate string, deps Deps) (string, error) {
+	return resolveExecutable("cake", candidate, "install cake or pass -cake", deps)
+}
+
+func resolveExecutable(name, candidate, hint string, deps Deps) (string, error) {
 	if strings.TrimSpace(candidate) == "" {
-		candidate = "cake"
+		candidate = name
 	}
 	path, err := deps.LookPath(candidate)
 	if err != nil {
-		return "", fmt.Errorf("cake executable %q not found; install cake or pass -cake", candidate)
+		return "", fmt.Errorf("%s executable %q not found; %s", name, candidate, hint)
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
 	return abs, nil
+}
+
+func writeConfig(path string, cfg config.Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(path, data, 0600)
 }
 
 func installService(paths Paths, deps Deps) error {
@@ -313,6 +360,7 @@ func installService(paths Paths, deps Deps) error {
 func printNext(out io.Writer, cfg config.Config, paths Paths, service bool) {
 	fmt.Fprintf(out, "Config: %s\n", paths.ConfigPath)
 	fmt.Fprintf(out, "Token:  %s\n", paths.TokenPath)
+	fmt.Fprintf(out, "Env:    %s\n", paths.EnvPath())
 	fmt.Fprintf(out, "State:  %s\n", cfg.StatePath)
 	if service {
 		switch paths.Goos {
@@ -325,7 +373,61 @@ func printNext(out io.Writer, cfg config.Config, paths Paths, service bool) {
 		fmt.Fprintln(out, "Service: not installed (run cake-bot service install later)")
 		fmt.Fprintf(out, "Run: cake-bot -config %q -token-file %q\n", paths.ConfigPath, paths.TokenPath)
 	}
+	fmt.Fprintf(out, "Verify: cake-bot -check -config %q\n", paths.ConfigPath)
+	fmt.Fprintf(out, "        cake-bot -check-bot -token-file %q\n", paths.TokenPath)
 	fmt.Fprintln(out, "Open your bot in Telegram and send /status.")
+}
+
+const envTemplate = `# cake-bot service environment
+# Loaded into cake and cake-compact; not into the bridge or its bot token.
+# Keep this file at mode 0600. Add one KEY=VALUE per line.
+# Example:
+# OPENCODE_ZEN_API_TOKEN=...
+`
+
+func ensureEnvFile(path string, out io.Writer) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := writeFileAtomic(path, []byte(envTemplate), 0600); err != nil {
+			return fmt.Errorf("create environment file: %w", err)
+		}
+		fmt.Fprintf(out, "Created environment file %s (mode 0600)\n", path)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("environment file is not a regular file: %s", path)
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		if err := os.Chmod(path, 0600); err != nil {
+			return fmt.Errorf("secure environment file: %w", err)
+		}
+		fmt.Fprintf(out, "Secured environment file %s (mode 0600)\n", path)
+	}
+	if info.Size() == 0 {
+		if err := writeFileAtomic(path, []byte(envTemplate), 0600); err != nil {
+			return fmt.Errorf("initialize environment file: %w", err)
+		}
+	}
+	return nil
+}
+
+func reportEnvironment(out io.Writer, path string) error {
+	entries, exists, err := envfile.Load(path)
+	if err != nil {
+		return fmt.Errorf("environment file: %w", err)
+	}
+	switch {
+	case !exists:
+		fmt.Fprintf(out, "Environment: %s (missing)\n", path)
+	case len(entries) == 0:
+		fmt.Fprintf(out, "Environment: %s (empty; add provider keys cake reads from the environment)\n", path)
+	default:
+		fmt.Fprintf(out, "Environment: %s (%d variable(s))\n", path, len(entries))
+	}
+	return nil
 }
 
 func sanitizeAlias(name string) string {

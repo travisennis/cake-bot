@@ -108,6 +108,36 @@ JSON
 	}
 }
 
+func TestCompactUsesProvidedEnvironment(t *testing.T) {
+	envPath := filepath.Join(t.TempDir(), "env")
+	bin := writeFakeCompactor(t, `
+printf 'custom=%s\ntoken=%s\nchannel=%s\n' "${CUSTOM_ENV-unset}" "${TELEGRAM_BOT_TOKEN-unset}" "${CAKE_INTERACTION_CHANNEL-unset}" > "$ENV_FILE"
+cat <<'JSON'
+{"compacted":false,"reason":"below threshold"}
+JSON
+`)
+	res := Run(context.Background(), Options{
+		Bin:       bin,
+		SessionID: "s-1",
+		Env: []string{
+			"ENV_FILE=" + envPath,
+			"CUSTOM_ENV=from-env",
+			"TELEGRAM_BOT_TOKEN=secret",
+			"CAKE_INTERACTION_CHANNEL=telegram",
+		},
+	})
+	if res.ExitCode != 0 || res.Err != nil || res.Document == nil {
+		t.Fatalf("result = %+v", res)
+	}
+	body, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "custom=from-env\ntoken=unset\nchannel=unset\n" {
+		t.Fatalf("compactor environment = %q", body)
+	}
+}
+
 func TestCompactNoOpDocument(t *testing.T) {
 	bin := writeFakeCompactor(t, `
 cat <<'JSON'

@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/travisennis/cake-bot/internal/envfile"
 )
 
 const (
@@ -49,6 +51,10 @@ type Options struct {
 	KeepTokens       int
 	// DebugLog receives a content-free lifecycle line when set.
 	DebugLog io.Writer
+	// Env is the base environment for the compactor. Nil inherits the
+	// bridge's process environment. The bot token and channel marker are
+	// removed before the child starts.
+	Env []string
 
 	// waitDelay overrides the teardown bound; zero keeps the production value.
 	waitDelay time.Duration
@@ -123,7 +129,7 @@ func Run(ctx context.Context, opts Options) Result {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = sanitizedEnv()
+	cmd.Env = sanitizedEnv(opts.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	delay := opts.waitDelay
 	if delay <= 0 {
@@ -205,15 +211,11 @@ func Run(ctx context.Context, opts Options) Result {
 // sanitizedEnv removes bridge-only secrets and markers before the compactor
 // starts. The compactor may launch cake as its summarizer, so the bot token and
 // Telegram interaction marker must not leak into that child.
-func sanitizedEnv() []string {
-	var env []string
-	for _, v := range os.Environ() {
-		if strings.HasPrefix(v, "TELEGRAM_BOT_TOKEN=") || strings.HasPrefix(v, "CAKE_INTERACTION_CHANNEL=") {
-			continue
-		}
-		env = append(env, v)
+func sanitizedEnv(base []string) []string {
+	if base == nil {
+		base = os.Environ()
 	}
-	return env
+	return envfile.Remove(base, "TELEGRAM_BOT_TOKEN", "CAKE_INTERACTION_CHANNEL")
 }
 
 // capWriter keeps at most limit bytes and records whether more arrived. It

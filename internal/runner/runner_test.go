@@ -42,6 +42,19 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
+func TestRunUsesProvidedEnvironment(t *testing.T) {
+	r := fake(t, `test "$CUSTOM_ENV" = from-env || exit 12
+ test -z "$TELEGRAM_BOT_TOKEN" || exit 13
+ test "$CAKE_INTERACTION_CHANNEL" = telegram || exit 14
+ printf '%s\n' '{"type":"task_start","session_id":"env"}' '{"type":"task_complete","session_id":"env","subtype":"success","result":"ok"}'
+`)
+	r.Env = []string{"CUSTOM_ENV=from-env", "TELEGRAM_BOT_TOKEN=secret", "CAKE_INTERACTION_CHANNEL=terminal"}
+	got := r.Run(context.Background(), t.TempDir(), "", "", nil, nil)
+	if got.Err != nil || got.SessionID != "env" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestFailures(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"missing", `printf '%s\n' '{"type":"task_start","session_id":"s"}'`, "without task_complete"},

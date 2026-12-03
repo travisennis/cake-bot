@@ -51,6 +51,11 @@ func DefaultPaths() (Paths, error) {
 	}, nil
 }
 
+// EnvPath is the private service environment file next to the configuration.
+func (p Paths) EnvPath() string {
+	return filepath.Join(filepath.Dir(p.ConfigPath), "env")
+}
+
 // LaunchAgentDir is the per-user launchd agent directory.
 func (p Paths) LaunchAgentDir() string {
 	return filepath.Join(p.Home, "Library", "LaunchAgents")

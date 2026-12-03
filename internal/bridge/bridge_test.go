@@ -628,6 +628,18 @@ func TestCompactionFailureWarnsAndUnblocksNextPrompt(t *testing.T) {
 	h.stop(t)
 }
 
+func TestMissingEnvironmentFailureNamesEnvFile(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) { b.EnvPath = "/tmp/cake-bot/env" })
+	h.tg.updates <- []telegram.Update{update(1, "first")}
+	first := receive(t, h.r.calls)
+	first.finish <- runner.Result{Err: errors.New("cake stream ended without task_complete (stderr: Error: Environment variable 'OPENCODE_ZEN_API_TOKEN' is not set)")}
+	notice := h.delivered(t, "Task stopped:")
+	if !strings.Contains(notice.Text, "/tmp/cake-bot/env") || !strings.Contains(notice.Text, "restart cake-bot") {
+		t.Fatalf("notice = %q", notice.Text)
+	}
+	h.stop(t)
+}
+
 func TestCompactionSkippedAfterFailedTurn(t *testing.T) {
 	comp := &fakeCompactor{calls: make(chan *compactCall, 10)}
 	h := newHarnessConfigured(t, nil, "", nil, enableCompaction(comp))

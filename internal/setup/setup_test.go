@@ -14,12 +14,17 @@ import (
 )
 
 type fakeCommands struct {
-	calls []string
-	err   error
+	calls      []string
+	err        error
+	failPrefix string
 }
 
 func (f *fakeCommands) Run(name string, args ...string) ([]byte, error) {
-	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	call := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, call)
+	if f.failPrefix != "" && strings.HasPrefix(call, f.failPrefix) {
+		return []byte("fixture failure"), errors.New("fixture failure")
+	}
 	if f.err != nil {
 		return []byte("fixture failure"), f.err
 	}
@@ -79,20 +84,24 @@ func testPaths(t *testing.T, goos string) Paths {
 
 func writeTestConfig(t *testing.T, path, statePath, projectDir string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cakePath := filepath.Join(t.TempDir(), "cake")
+	if err := os.WriteFile(cakePath, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Config{
 		OwnerID:        42,
 		Projects:       map[string]string{"cake": projectDir},
 		DefaultProject: "cake",
-		CakeBinary:     "/usr/bin/cake",
+		CakeBinary:     cakePath,
 		StatePath:      statePath,
 		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, append(data, '\n'), 0600); err != nil {
@@ -665,6 +674,228 @@ func TestSetupRejectsFailedVerificationWithoutWriting(t *testing.T) {
 	}
 	if _, statErr := os.Stat(paths.TokenPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatal("token written after failed verification")
+	}
+}
+
+func TestSetupRejectsStaleCakeBinaryAndRepairsWithFlag(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CakeBinary = filepath.Join(t.TempDir(), "missing-cake")
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigPath, append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Commands:   &fakeCommands{},
+	}
+	err = Run(Options{Paths: paths, Service: false}, deps)
+	if err == nil || !strings.Contains(err.Error(), "not runnable") || !strings.Contains(err.Error(), "-cake") {
+		t.Fatalf("error = %v", err)
+	}
+
+	replacement := filepath.Join(t.TempDir(), "cake")
+	if err := os.WriteFile(replacement, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(Options{Paths: paths, Service: false, CakeBinary: replacement}, deps); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CakeBinary != replacement {
+		t.Fatalf("cake_binary = %q, want %q", loaded.CakeBinary, replacement)
+	}
+	if info, err := os.Stat(paths.EnvPath()); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("environment file mode = %v, %v", info, err)
+	}
+}
+
+func TestSetupCreatesAndSecuresEnvironmentFile(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	deps := Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Commands:   &fakeCommands{},
+	}
+	var out strings.Builder
+	deps.Out = &out
+	if err := Run(Options{Paths: paths, Service: false}, deps); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(paths.EnvPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("environment file mode = %v", info.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "Created environment file") || !strings.Contains(out.String(), paths.EnvPath()) {
+		t.Fatalf("output = %q", out.String())
+	}
+
+	if err := os.WriteFile(paths.EnvPath(), []byte("SECRET=value\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(paths.EnvPath(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := Run(Options{Paths: paths, Service: false}, deps); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(paths.EnvPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("environment file mode after repair = %v", info.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "Secured environment file") || !strings.Contains(out.String(), "1 variable(s)") {
+		t.Fatalf("output = %q", out.String())
+	}
+	body, err := os.ReadFile(paths.EnvPath())
+	if err != nil || string(body) != "SECRET=value\n" {
+		t.Fatalf("environment file = %q, %v", body, err)
+	}
+}
+
+func TestMigratePreservesLaunchAgentEnvironment(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	createLegacyInstall(t, paths, projectDir)
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.travisennis.cake-telegram</string>
+<key>EnvironmentVariables</key><dict>
+<key>OPENCODE_ZEN_API_TOKEN</key><string>secret-value</string>
+<key>PATH</key><string>/usr/bin</string>
+</dict>
+</dict></plist>
+`
+	if err := os.WriteFile(paths.LegacyLaunchAgentPath(), []byte(plist), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if _, err := Migrate(MigrateOptions{Paths: paths, Commands: &fakeCommands{}, Out: &out}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(paths.EnvPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("environment file mode = %v", info.Mode().Perm())
+	}
+	body, err := os.ReadFile(paths.EnvPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "OPENCODE_ZEN_API_TOKEN=secret-value") || strings.Contains(string(body), "PATH=") {
+		t.Fatalf("environment file = %q", body)
+	}
+	if !strings.Contains(out.String(), "Preserved 1 service environment variable") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestServiceInstallFailsWhenStatusFails(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(paths.Home, "bin", "cake-bot")
+	if err := os.MkdirAll(filepath.Dir(binary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	service := Service{Paths: paths, Commands: &fakeCommands{failPrefix: "launchctl print"}, Out: io.Discard, UID: 501}
+	err := service.Install(binary, paths.ConfigPath, paths.TokenPath)
+	if err == nil || !strings.Contains(err.Error(), "did not stay loaded") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestServiceSecuresLooseEnvironmentFile(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.EnvPath(), []byte("SECRET=value\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(paths.EnvPath(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(paths.Home, "bin", "cake-bot")
+	if err := os.MkdirAll(filepath.Dir(binary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	service := Service{Paths: paths, Commands: &fakeCommands{}, Out: &out, UID: 501}
+	if err := service.Install(binary, paths.ConfigPath, paths.TokenPath); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(paths.EnvPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("environment file mode = %v", info.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "Secured environment file") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestServiceRefusesMalformedEnvironmentFile(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.EnvPath(), []byte("NOT_AN_ASSIGNMENT\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(paths.Home, "bin", "cake-bot")
+	if err := os.MkdirAll(filepath.Dir(binary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	service := Service{Paths: paths, Commands: &fakeCommands{}, Out: io.Discard, UID: 501}
+	err := service.Install(binary, paths.ConfigPath, paths.TokenPath)
+	if err == nil || !strings.Contains(err.Error(), "expected KEY=VALUE") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

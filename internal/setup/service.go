@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/envfile"
 )
 
 // Service installs and controls the per-user background service. It delegates
@@ -40,6 +41,12 @@ func (s Service) Install(binary, configPath, tokenPath string) error {
 	}
 	if err := checkTokenFile(tokenPath); err != nil {
 		return fmt.Errorf("bot token is not ready: %w; run cake-bot setup first", err)
+	}
+	if err := ensureEnvFile(s.Paths.EnvPath(), s.out()); err != nil {
+		return fmt.Errorf("environment file: %w", err)
+	}
+	if _, _, err := envfile.Load(s.Paths.EnvPath()); err != nil {
+		return fmt.Errorf("environment file is not ready: %w", err)
 	}
 	if s.Commands == nil {
 		s.Commands = ExecCommands{}
@@ -74,6 +81,9 @@ func (s Service) installLaunchd(binary, configPath, tokenPath string) error {
 		}
 		return fmt.Errorf("start launchd service: %w", err)
 	}
+	if _, err := s.Status(); err != nil {
+		return fmt.Errorf("launchd service did not stay loaded: %w; see %s", err, s.Paths.LogPath)
+	}
 	fmt.Fprintf(s.out(), "Installed launchd service %s\n", s.Paths.Label)
 	return nil
 }
@@ -91,6 +101,9 @@ func (s Service) installSystemd(binary, configPath, tokenPath string) error {
 	}
 	if out, err := s.Commands.Run("systemctl", "--user", "enable", "--now", "cake-bot.service"); err != nil {
 		return commandFailure("start systemd service", out, err)
+	}
+	if _, err := s.Status(); err != nil {
+		return fmt.Errorf("systemd service did not stay active: %w; check journalctl --user -u cake-bot", err)
 	}
 	fmt.Fprintf(s.out(), "Installed systemd user unit cake-bot.service\n")
 	return nil

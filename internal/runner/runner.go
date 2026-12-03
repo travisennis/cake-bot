@@ -14,9 +14,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/travisennis/cake-bot/internal/envfile"
 )
 
-type Runner struct{ Binary string }
+type Runner struct {
+	Binary string
+	Env    []string
+}
 
 // Result is the terminal state of one cake turn. ExitCode is -1 when cake
 // never produced a process exit status. Stderr is bounded and trimmed.
@@ -87,11 +92,11 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "TELEGRAM_BOT_TOKEN=") && !strings.HasPrefix(v, "CAKE_INTERACTION_CHANNEL=") {
-			cmd.Env = append(cmd.Env, v)
-		}
+	baseEnv := r.Env
+	if baseEnv == nil {
+		baseEnv = os.Environ()
 	}
+	cmd.Env = envfile.Remove(baseEnv, "TELEGRAM_BOT_TOKEN", "CAKE_INTERACTION_CHANNEL")
 	// Hooks use this explicit marker to add channel-specific developer context.
 	cmd.Env = append(cmd.Env, "CAKE_INTERACTION_CHANNEL=telegram")
 	stdoutR, stdoutW, err := os.Pipe()

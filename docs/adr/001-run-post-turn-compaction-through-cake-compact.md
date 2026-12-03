@@ -73,10 +73,11 @@ in the selected project directory.
 - **Cancellation and teardown.** The job context reaches the compactor, so
   `/cancel` and bridge shutdown stop it. It runs in its own process group with
   bounded output and stderr, and a late descendant is reaped.
-- **Environment and model selection.** The compactor inherits the bridge's
-  environment except `TELEGRAM_BOT_TOKEN` and `CAKE_INTERACTION_CHANNEL`, so the
-  summarizer cannot see the bot token. The bridge passes no summarizer model,
-  profile, or reasoning-effort flags; the compactor applies its own defaults.
+- **Environment and model selection.** The compactor receives the bridge's
+  merged environment, including the private `env` file next to `config.json`,
+  except `TELEGRAM_BOT_TOKEN` and `CAKE_INTERACTION_CHANNEL`, so the summarizer
+  cannot see the bot token. The bridge passes no summarizer model, profile, or
+  reasoning-effort flags; the compactor applies its own defaults.
 
 ## Consequences
 

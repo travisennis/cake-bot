@@ -55,6 +55,8 @@ type Bridge struct {
 	Telegram  Telegram
 	Runner    Runner
 	Compactor Compactor
+	Env       []string
+	EnvPath   string
 	Logger    *log.Logger
 	topicBot  string
 }
@@ -349,6 +351,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 					text += "\n\n"
 				}
 				text += "Task stopped: " + got.result.Err.Error()
+				if hint := b.environmentHint(got.result.Err); hint != "" {
+					text += "\n" + hint
+				}
 				if mismatch {
 					text += "\nCake could not resume the saved conversation because its project context changed. The saved session was cleared; the next task will start a fresh conversation."
 				}
@@ -391,6 +396,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 					ThresholdPercent: b.Config.Compaction.ThresholdPercent,
 					KeepTokens:       b.Config.Compaction.KeepTokens,
 					DebugLog:         b.Logger.Writer(),
+					Env:              b.Env,
 				}
 				comp := &compactionRun{lane: got.lane, cancel: run.cancel}
 				s.compacting[got.lane] = comp
@@ -1355,6 +1361,17 @@ func laneStatus(lane *state.Lane) string {
 		return "ready"
 	}
 	return strings.Join(parts, ", ")
+}
+
+func (b *Bridge) environmentHint(err error) string {
+	if b.EnvPath == "" || err == nil {
+		return ""
+	}
+	message := err.Error()
+	if !strings.Contains(message, "Environment variable '") || !strings.Contains(message, "is not set") {
+		return ""
+	}
+	return fmt.Sprintf("Add the missing variable to %s, then restart cake-bot or its service.", b.EnvPath)
 }
 
 func (b *Bridge) cancelLane(d *state.Data, s *scheduler, name string) bool {

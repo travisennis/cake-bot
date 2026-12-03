@@ -1,14 +1,19 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/travisennis/cake-bot/internal/envfile"
 )
 
 // MigrateOptions controls migration from the previous cake-telegram name.
@@ -59,9 +64,13 @@ func Migrate(opts MigrateOptions) (bool, error) {
 	if opts.DryRun {
 		fmt.Fprintf(out, "Would stop the cake-telegram service and move %s to %s\n", opts.Paths.LegacyDir, opts.Paths.ConfigDir)
 		fmt.Fprintf(out, "Would rewrite a legacy state_path and remove the old service file\n")
+		if legacyEnv := legacyLaunchAgentEnv(opts.Paths, out); len(legacyEnv) > 0 {
+			fmt.Fprintf(out, "Would preserve %d service environment variable(s) in %s\n", len(legacyEnv), opts.Paths.EnvPath())
+		}
 		return true, nil
 	}
 
+	legacyEnv := legacyLaunchAgentEnv(opts.Paths, out)
 	stopLegacyService(opts.Paths, opts.Commands, out)
 	if err := os.Remove(opts.Paths.ConfigDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -82,6 +91,13 @@ func Migrate(opts MigrateOptions) (bool, error) {
 	}
 	if err := rewriteLegacyStatePath(filepath.Join(opts.Paths.ConfigDir, "config.json"), opts.Paths.LegacyDir, opts.Paths.ConfigDir); err != nil {
 		return false, err
+	}
+	if len(legacyEnv) > 0 {
+		if err := writeLegacyEnvironment(opts.Paths.EnvPath(), legacyEnv); err != nil {
+			fmt.Fprintf(out, "Could not preserve old service environment: %v\n", err)
+		} else {
+			fmt.Fprintf(out, "Preserved %d service environment variable(s) in %s\n", len(legacyEnv), opts.Paths.EnvPath())
+		}
 	}
 	fmt.Fprintf(out, "Migrated %s to %s\n", opts.Paths.LegacyDir, opts.Paths.ConfigDir)
 	return true, nil
@@ -204,4 +220,140 @@ func underDir(path, dir string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+var legacyEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func legacyLaunchAgentEnv(paths Paths, out io.Writer) []string {
+	if paths.Goos != "darwin" {
+		return nil
+	}
+	entries, err := readLegacyLaunchAgentEnv(paths.LegacyLaunchAgentPath())
+	if err != nil {
+		fmt.Fprintf(out, "Could not read old LaunchAgent environment: %v\n", err)
+		return nil
+	}
+	entries = envfile.Remove(entries, "PATH", "TELEGRAM_BOT_TOKEN", "CAKE_INTERACTION_CHANNEL")
+	kept := entries[:0]
+	for _, entry := range entries {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || !legacyEnvKey.MatchString(key) || strings.ContainsAny(value, "\x00\r\n") {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
+func readLegacyLaunchAgentEnv(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok || start.Name.Local != "key" {
+			continue
+		}
+		var key string
+		if err := dec.DecodeElement(&key, &start); err != nil {
+			return nil, err
+		}
+		if key != "EnvironmentVariables" {
+			continue
+		}
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			switch t := tok.(type) {
+			case xml.StartElement:
+				if t.Name.Local != "dict" {
+					return nil, fmt.Errorf("EnvironmentVariables is not a dictionary")
+				}
+				return decodeLegacyEnvironmentDict(dec)
+			case xml.EndElement:
+				return nil, fmt.Errorf("EnvironmentVariables has no dictionary")
+			}
+		}
+	}
+}
+
+func decodeLegacyEnvironmentDict(dec *xml.Decoder) ([]string, error) {
+	var entries []string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			if t.Name.Local == "dict" {
+				return entries, nil
+			}
+		case xml.StartElement:
+			if t.Name.Local != "key" {
+				return nil, fmt.Errorf("unexpected %s in EnvironmentVariables", t.Name.Local)
+			}
+			var key string
+			if err := dec.DecodeElement(&key, &t); err != nil {
+				return nil, err
+			}
+			value, err := decodeLegacyEnvironmentValue(dec)
+			if err != nil {
+				return nil, fmt.Errorf("environment variable %s: %w", key, err)
+			}
+			entries = append(entries, key+"="+value)
+		}
+	}
+}
+
+func decodeLegacyEnvironmentValue(dec *xml.Decoder) (string, error) {
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "string" {
+				return "", fmt.Errorf("value is not a string")
+			}
+			var value string
+			if err := dec.DecodeElement(&value, &t); err != nil {
+				return "", err
+			}
+			return value, nil
+		case xml.EndElement:
+			return "", fmt.Errorf("no value")
+		}
+	}
+}
+
+func writeLegacyEnvironment(path string, entries []string) error {
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists; not overwriting", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("# Imported from the cake-telegram service environment\n")
+	b.WriteString("# Loaded into cake and cake-compact. Keep this file at mode 0600.\n")
+	for _, entry := range entries {
+		b.WriteString(entry)
+		b.WriteByte('\n')
+	}
+	return writeFileAtomic(path, []byte(b.String()), 0600)
 }

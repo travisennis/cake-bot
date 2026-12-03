@@ -21,6 +21,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/bridge"
 	"github.com/travisennis/cake-bot/internal/compact"
 	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/envfile"
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/setup"
 	"github.com/travisennis/cake-bot/internal/state"
@@ -66,7 +67,7 @@ func runBridge() error {
 		defaultConfig = filepath.Join(configDir, "cake-bot", "config.json")
 	}
 	path := flag.String("config", defaultConfig, "configuration JSON path")
-	check := flag.Bool("check", false, "validate configuration and cake executable without network or model calls")
+	check := flag.Bool("check", false, "validate configuration, environment file, and executables without network or model calls")
 	checkBot := flag.Bool("check-bot", false, "print bot username and topic capability from getMe; does not poll, send, or run cake")
 	showConfig := flag.Bool("show-config", false, "print the resolved non-secret configuration; does not read the token or run cake")
 	version := flag.Bool("version", false, "print build version and VCS revision; does not load configuration")
@@ -89,6 +90,8 @@ func runBridge() error {
 		}
 		return errors.New("configuration path is empty; use -config")
 	}
+	envPath := filepath.Join(filepath.Dir(*path), "env")
+	defaultTokenPath := filepath.Join(filepath.Dir(*path), "bot-token")
 	if *showConfig {
 		cfg, err := config.Load(*path)
 		if err != nil {
@@ -100,10 +103,16 @@ func runBridge() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
-	if *tokenFile != "" && !*check {
-		f, err := os.Open(*tokenFile)
+	tokenPath := *tokenFile
+	if tokenPath == "" && !*check && token == "" {
+		if info, err := os.Stat(defaultTokenPath); err == nil && info.Mode().IsRegular() {
+			tokenPath = defaultTokenPath
+		}
+	}
+	if tokenPath != "" && !*check {
+		f, err := os.Open(tokenPath)
 		if err != nil {
-			return errors.New("cannot open bot token file")
+			return fmt.Errorf("cannot open bot token file %s: %w", tokenPath, err)
 		}
 		info, err := f.Stat()
 		if err != nil {
@@ -112,18 +121,24 @@ func runBridge() error {
 		}
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 			f.Close()
-			return errors.New("bot token file must be a regular file with mode 0600 or stricter")
+			return fmt.Errorf("bot token file %s must be a regular file with mode 0600 or stricter", tokenPath)
 		}
 		data, err := io.ReadAll(io.LimitReader(f, 4097))
 		f.Close()
-		if err != nil || len(data) > 4096 {
-			return errors.New("cannot read bot token file or token file too large")
+		if err != nil {
+			return fmt.Errorf("read bot token file %s: %w", tokenPath, err)
+		}
+		if len(data) > 4096 {
+			return fmt.Errorf("bot token file %s is too large", tokenPath)
 		}
 		token = strings.TrimSpace(string(data))
+		if token == "" {
+			return fmt.Errorf("bot token file %s is empty", tokenPath)
+		}
 	}
 	if *checkBot {
 		if token == "" {
-			return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file")
+			return missingTokenError(defaultTokenPath)
 		}
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -136,7 +151,7 @@ func runBridge() error {
 	}
 	if *discover {
 		if token == "" {
-			return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file locally first")
+			return fmt.Errorf("no bot token: set TELEGRAM_BOT_TOKEN or pass -token-file (default %s) locally first", defaultTokenPath)
 		}
 		fmt.Println("Send /start in a private message to your bot now. Do not run this alongside the bridge.")
 		client := telegram.New(token)
@@ -166,9 +181,13 @@ func runBridge() error {
 	if err != nil {
 		return err
 	}
+	envEntries, envExists, err := envfile.Load(envPath)
+	if err != nil {
+		return fmt.Errorf("environment file: %w", err)
+	}
 	binary, err := exec.LookPath(cfg.CakeBinary)
 	if err != nil {
-		return fmt.Errorf("cake executable: %w", err)
+		return fmt.Errorf("cake executable %q not found: %w; run cake-bot setup -cake /path/to/cake", cfg.CakeBinary, err)
 	}
 	binary, err = filepath.Abs(binary)
 	if err != nil {
@@ -179,7 +198,7 @@ func runBridge() error {
 	if cfg.Compaction.Enabled {
 		path, err := exec.LookPath(cfg.Compaction.Binary)
 		if err != nil {
-			return fmt.Errorf("cake-compact executable: %w", err)
+			return fmt.Errorf("cake-compact executable %q not found: %w; install cake-compact or disable compaction", cfg.Compaction.Binary, err)
 		}
 		path, err = filepath.Abs(path)
 		if err != nil {
@@ -190,19 +209,29 @@ func runBridge() error {
 	}
 	if *check {
 		fmt.Printf("Configuration valid: %d projects, default %s, cake %s, compactor %s\n", len(cfg.Projects), cfg.DefaultProject, binary, compactor)
+		if envExists {
+			fmt.Printf("Environment: %s (%d variables)\n", envPath, len(envEntries))
+		} else {
+			fmt.Printf("Environment: %s (missing; optional if cake gets its keys elsewhere)\n", envPath)
+		}
 		return nil
 	}
 	if token == "" {
-		return errors.New("set TELEGRAM_BOT_TOKEN or use -token-file")
+		return missingTokenError(defaultTokenPath)
 	}
 	store, err := state.Open(cfg.StatePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary}, Compactor: compact.Client{}}
+	baseEnv := envfile.Merge(os.Environ(), envEntries)
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv}, Compactor: compact.Client{}, Env: baseEnv, EnvPath: envPath}
 	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
+}
+
+func missingTokenError(defaultPath string) error {
+	return fmt.Errorf("no bot token: set TELEGRAM_BOT_TOKEN or pass -token-file (default %s)", defaultPath)
 }
 
 func printBotInfo(w io.Writer, info telegram.BotInfo) {
@@ -221,6 +250,7 @@ func printConfig(w io.Writer, path string, cfg config.Config) {
 	}
 	fmt.Fprintf(w, "default_project: %s (initial selection)\n", cfg.DefaultProject)
 	fmt.Fprintf(w, "cake_binary: %s\n", cfg.CakeBinary)
+	fmt.Fprintf(w, "environment_file: %s\n", filepath.Join(filepath.Dir(path), "env"))
 	fmt.Fprintf(w, "state_path: %s\n", cfg.StatePath)
 	fmt.Fprintf(w, "lanes:\n  max_concurrent: %d\n  max_pending_per_project: %d\n  coalesce: %t\n", cfg.Lanes.MaxConcurrent, cfg.Lanes.MaxPendingPerProject, cfg.Lanes.Coalesce)
 	fmt.Fprintf(w, "routing:\n  topics: %s\n  reply: %t\n  prefix: %t\n", cfg.Routing.Topics, cfg.Routing.Reply, cfg.Routing.Prefix)
