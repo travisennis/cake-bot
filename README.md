@@ -135,8 +135,8 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 | `/project cake` | Set the default project; queued work is unchanged |
 | `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
 | `/new cake` | Queue a fresh conversation in the named lane after its pending work |
-| `/status` | Show every lane's active, compacting, held, or pending state and failed/uncertain replies |
-| `/queue` | Show pending counts and the next job for every lane |
+| `/status` | Show the current project first with its state and next queued prompt, then other projects; include failed/uncertain replies |
+| `/queue` | Alias for `/status` |
 | `/resume` | Release the replied-to project, or the default lane, if held and run its pending messages |
 | `/resume cake` | Release the named lane if held |
 | `/resume all` | Release every held lane |
@@ -150,7 +150,7 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 
 Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. That applies to ordinary text and to project controls such as `/new`, `/resume`, and `/stop`; an explicit project argument wins over the reply. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
 
-Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows lane state; `/queue` shows the next job per lane. Every non-empty assistant message cake streams is delivered as its own reply as the turn runs; the final `task_complete` text is not sent again when it matches the last delivered message.
+Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows the current project first, then the other projects, with a short next-prompt preview; `/queue` is an alias. Every non-empty assistant message cake streams is delivered as its own reply as the turn runs; the final `task_complete` text is not sent again when it matches the last delivered message.
 
 While a lane is busy, consecutive task messages coalesce when the lane frees up. The turn receives numbered parts in arrival order plus the instruction that later messages override earlier ones on conflict. A burst is one full-context cake turn, not one turn per message. `/new` is a barrier: it waits separately and splits a burst. Only the first message in a pending group is acknowledged, and a coalesced group never exceeds the per-lane cap. Set `lanes.coalesce` to `false` to run one turn per message.
 
@@ -199,7 +199,7 @@ resumes the same conversation with the compacted context.
 Compaction is serialized with turns. The turn's replies are queued as they
 are produced, so they deliver while compaction runs, but the bridge does not
 start that lane's next cake process or `/new` until the compactor settles.
-Other project lanes can continue. `/status` shows the lane as `compacting`;
+Other project lanes can continue. `/status` shows the lane as `summarizing context`;
 `/stop` stops the compactor and clears queued follow-ups. A successful
 compaction produces one line with the estimated before/after token counts. A
 no-op is silent. A failure produces a warning and leaves the conversation

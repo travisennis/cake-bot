@@ -763,7 +763,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 	command := strings.SplitN(fields[0], "@", 2)[0]
 	switch command {
 	case "/start", "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — list or set the default project\n/new [project] — start a fresh conversation after pending work\n/status — every project lane\n/queue — pending counts and next job per lane\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help")
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — list or set the default project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help")
 	case "/project":
 		if len(fields) == 1 {
 			reply("Default: " + d.DefaultLane + "\nProjects: " + strings.Join(s.names, ", "))
@@ -816,30 +816,8 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			Kind:             state.JobNew,
 		})
 		replyProject("Queued /new for "+target+" after its pending work.", target)
-	case "/status":
-		lines := []string{"Lanes:"}
-		for _, name := range s.names {
-			lane := d.Lanes[name]
-			stateText := laneStatus(lane)
-			lines = append(lines, name+": "+stateText)
-		}
-		lines = append(lines, "Default project: "+d.DefaultLane, fmt.Sprintf("Failed or uncertain replies: %d", len(d.FailedReplies)))
-		reply(strings.Join(lines, "\n"))
-	case "/queue":
-		lines := []string{"Queue:"}
-		for _, name := range s.names {
-			lane := d.Lanes[name]
-			if lane == nil {
-				lines = append(lines, name+": missing")
-				continue
-			}
-			if len(lane.Pending) == 0 {
-				lines = append(lines, name+": 0 pending")
-				continue
-			}
-			lines = append(lines, fmt.Sprintf("%s: %d pending, next: %s", name, len(lane.Pending), lane.Pending[0].Label()))
-		}
-		reply(strings.Join(lines, "\n"))
+	case "/status", "/queue":
+		reply(statusText(d, s.names))
 	case "/retry":
 		if len(d.FailedReplies) == 0 {
 			reply("No failed replies.")
@@ -1034,26 +1012,71 @@ func jobHasMessage(job state.Job, messageID int64) bool {
 	return false
 }
 
-func laneStatus(lane *state.Lane) string {
-	if lane == nil {
-		return "missing"
-	}
-	parts := make([]string, 0, 3)
-	if lane.Active != nil {
-		if lane.Compacting {
-			parts = append(parts, "compacting")
-		} else {
-			parts = append(parts, "active")
+func statusText(d *state.Data, names []string) string {
+	current := d.DefaultLane
+	lines := []string{"Current project: " + current}
+	currentSeen := false
+	for _, name := range names {
+		if name == current {
+			lines = append(lines, statusLaneLine(name, d.Lanes[name]))
+			currentSeen = true
+			break
 		}
 	}
+	if !currentSeen {
+		lines = append(lines, statusLaneLine(current, d.Lanes[current]))
+	}
+	others := make([]string, 0, len(names))
+	for _, name := range names {
+		if name != current {
+			others = append(others, statusLaneLine(name, d.Lanes[name]))
+		}
+	}
+	if len(others) > 0 {
+		lines = append(lines, "Other projects:")
+		lines = append(lines, others...)
+	}
+	lines = append(lines, fmt.Sprintf("Failed or uncertain replies: %d", len(d.FailedReplies)))
+	return strings.Join(lines, "\n")
+}
+
+func statusLaneLine(name string, lane *state.Lane) string {
+	line := name + ": " + laneStatus(lane)
+	if lane != nil && len(lane.Pending) > 0 {
+		line += ", next: " + statusPreview(lane.Pending[0].Label())
+	}
+	return line
+}
+
+const statusPreviewRunes = 60
+
+func statusPreview(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) <= statusPreviewRunes {
+		return text
+	}
+	return string(runes[:statusPreviewRunes-1]) + "…"
+}
+
+func laneStatus(lane *state.Lane) string {
+	if lane == nil {
+		return "unavailable"
+	}
+	parts := make([]string, 0, 3)
+	if lane.Compacting {
+		parts = append(parts, "summarizing context")
+	} else if lane.Active != nil {
+		parts = append(parts, "working")
+	}
 	if lane.Held {
-		parts = append(parts, "held")
+		parts = append(parts, "paused after an error")
 	}
 	if len(lane.Pending) > 0 {
-		parts = append(parts, fmt.Sprintf("%d pending", len(lane.Pending)))
+		parts = append(parts, fmt.Sprintf("%d waiting", len(lane.Pending)))
 	}
 	if len(parts) == 0 {
-		return "idle"
+		return "ready"
 	}
 	return strings.Join(parts, ", ")
 }

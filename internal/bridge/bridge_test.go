@@ -242,7 +242,7 @@ func (h *harness) delivered(t *testing.T, text string) sentMessage {
 	}
 }
 
-// waitIdle asks for /status until the named lane reports idle. Seeing that
+// waitIdle asks for /status until the named lane reports ready. Seeing that
 // reply proves the bridge processed the preceding turn result and queued any
 // reply it produced ahead of the status reply.
 func (h *harness) waitIdle(t *testing.T, lane string) {
@@ -251,16 +251,16 @@ func (h *harness) waitIdle(t *testing.T, lane string) {
 		h.tg.updates <- []telegram.Update{update(id, "/status")}
 		for {
 			text := receive(t, h.tg.sent)
-			if !strings.HasPrefix(text, "Lanes:\n") {
+			if !strings.HasPrefix(text, "Current project: ") {
 				continue
 			}
-			if strings.Contains(text, lane+": idle") {
+			if strings.Contains(text, lane+": ready") {
 				return
 			}
 			break
 		}
 	}
-	t.Fatal("lane never became idle")
+	t.Fatal("lane never became ready")
 }
 func update(id int64, text string) telegram.Update {
 	return telegram.Update{UpdateID: id, Message: &telegram.Message{MessageID: id, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
@@ -332,8 +332,8 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 	for _, want := range []string{
 		"Consecutive queued tasks run as one turn",
 		"/new [project]",
-		"/status — every project lane",
-		"/queue — pending counts and next job per lane",
+		"/status — current project first, other projects below",
+		"/queue — alias for /status",
 		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
 		"/stop [project|all] — stop lanes and clear queues (alias /cancel)",
 	} {
@@ -420,7 +420,7 @@ func TestDeliveryFailureRequiresRetryWithoutRerunningCake(t *testing.T) {
 		found := false
 		for !found {
 			text := receive(t, h.tg.sent)
-			if strings.HasPrefix(text, "Lanes:\n") {
+			if strings.HasPrefix(text, "Current project: ") {
 				found = true
 				if strings.Contains(text, "Failed or uncertain replies: 1") {
 					goto failed
@@ -467,7 +467,7 @@ func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
 	assertNoCalls(t, h)
 
 	h.tg.updates <- []telegram.Update{update(3, "/status")}
-	h.sent(t, "p: compacting")
+	h.sent(t, "p: summarizing context")
 
 	c.finish <- compact.Result{ExitCode: 0, Document: &compact.Document{
 		Compacted:       true,
@@ -706,7 +706,7 @@ func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(5, "b1")}
 	h.sent(t, "Queued for b.")
 	h.tg.updates <- []telegram.Update{update(6, "/status")}
-	h.sentAll(t, "Default project: b", "a: active, 1 pending", "b: 1 pending")
+	h.sentAll(t, "Current project: b", "a: working, 1 waiting", "b: 1 waiting")
 	assertNoCalls(t, h)
 	a1.finish <- runner.Result{Text: "a1 done"}
 	h.sent(t, "a1 done")
@@ -792,7 +792,7 @@ func TestOutgoingRepliesThreadAndRecordProject(t *testing.T) {
 	// A later /status reply is sent only after the final delivery has been
 	// recorded and saved by the event loop.
 	h.tg.updates <- []telegram.Update{update(2, "/status")}
-	h.sent(t, "Lanes:")
+	h.sent(t, "Current project: p")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
@@ -1166,12 +1166,12 @@ func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(3, "/new a"), update(4, "a2")}
 	h.sent(t, "Queued /new for a")
 	h.tg.updates <- []telegram.Update{update(5, "/queue")}
-	h.sentAll(t, "a: 2 pending, next: /new")
+	h.sentAll(t, "a: working, 2 waiting, next: /new")
 
 	h.tg.updates <- []telegram.Update{update(6, "/new b")}
 	h.sent(t, "Started a fresh conversation in b.")
 	h.tg.updates <- []telegram.Update{update(7, "/queue")}
-	h.sentAll(t, "b: 0 pending")
+	h.sentAll(t, "b: ready")
 
 	a1.finish <- runner.Result{Text: "a1 done"}
 	h.sent(t, "a1 done")
@@ -1196,7 +1196,7 @@ func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 	}
 }
 
-func TestStatusAndQueueReportEveryLane(t *testing.T) {
+func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b", "c"}, func(d *state.Data) {
 		d.Lanes = map[string]*state.Lane{
 			"c": {
@@ -1213,9 +1213,53 @@ func TestStatusAndQueueReportEveryLane(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(3, "/project b"), update(4, "b task")}
 	h.sent(t, "Queued for b.")
 	h.tg.updates <- []telegram.Update{update(5, "/status")}
-	h.sentAll(t, "a: active", "b: 1 pending", "c: held, 1 pending")
+	status := h.sentAll(t,
+		"Current project: b",
+		"b: 1 waiting, next: b task",
+		"Other projects:",
+		"a: working",
+		"c: paused after an error, 1 waiting, next: held task",
+	)
+	if !strings.HasPrefix(status, "Current project: b\nb: ") {
+		t.Fatalf("current project not first:\n%s", status)
+	}
+	if strings.Index(status, "b: 1 waiting") > strings.Index(status, "a: working") {
+		t.Fatalf("current project not before others:\n%s", status)
+	}
 	h.tg.updates <- []telegram.Update{update(6, "/queue")}
-	h.sentAll(t, "b: 1 pending, next: b task", "c: 1 pending, next: held task")
+	queue := h.sentAll(t,
+		"Current project: b",
+		"b: 1 waiting, next: b task",
+		"Other projects:",
+		"a: working",
+		"c: paused after an error, 1 waiting, next: held task",
+	)
+	if queue != status {
+		t.Fatalf("/queue = %q, want /status = %q", queue, status)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStatusTruncatesQueuePreview(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first")}
+	first := receive(t, h.r.calls)
+	long := strings.Repeat("x", 100)
+	h.tg.updates <- []telegram.Update{update(2, long)}
+	h.sent(t, "Queued for p.")
+	h.tg.updates <- []telegram.Update{update(3, "/status")}
+	status := h.sentAll(t, "Current project: p", "p: working, 1 waiting, next: ")
+	if strings.Contains(status, long) {
+		t.Fatalf("status contains the full queued prompt:\n%s", status)
+	}
+	if !strings.Contains(status, strings.Repeat("x", statusPreviewRunes-1)+"…") {
+		t.Fatalf("status preview = %q", status)
+	}
+	first.finish <- runner.Result{Text: "first done"}
+	h.sent(t, "first done")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
@@ -1330,13 +1374,13 @@ func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
 	h.sent(t, "Project p is held")
 	assertNoCalls(t, h)
 	h.tg.updates <- []telegram.Update{update(3, "/status")}
-	h.sentAll(t, "p: held, 1 pending")
+	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
 	h.tg.updates <- []telegram.Update{update(4, "/queue")}
-	h.sentAll(t, "p: 1 pending, next: p2")
+	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
 	h.tg.updates <- []telegram.Update{update(5, "/cancel p")}
 	h.sent(t, "No active task in p")
 	h.tg.updates <- []telegram.Update{update(6, "/queue")}
-	h.sentAll(t, "p: 0 pending")
+	h.sentAll(t, "p: ready")
 	h.tg.updates <- []telegram.Update{update(7, "p3")}
 	p3 := receive(t, h.r.calls)
 	if p3.prompt != "p3" {
@@ -1359,7 +1403,7 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(6, "/cancel b")}
 	h.sent(t, "No active task in b")
 	h.tg.updates <- []telegram.Update{update(7, "/queue")}
-	h.sentAll(t, "a: 1 pending", "b: 0 pending")
+	h.sentAll(t, "Current project: b", "a: working, 1 waiting, next: a2", "b: ready")
 	assertNoCalls(t, h)
 	select {
 	case <-a1.canceled:
@@ -1390,13 +1434,13 @@ func TestMaxPendingIsPerProject(t *testing.T) {
 	a1 := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(3, "a2"), update(4, "a3")}
 	h.tg.updates <- []telegram.Update{update(5, "/queue")}
-	h.sentAll(t, "a: 2 pending, next: a2")
+	h.sentAll(t, "Current project: a", "a: working, 2 waiting, next: a2", "b: ready")
 	h.tg.updates <- []telegram.Update{update(6, "a4")}
 	h.sent(t, "full (2 messages)")
 	h.tg.updates <- []telegram.Update{update(7, "/project b"), update(8, "b1")}
 	h.sent(t, "Queued for b.")
 	h.tg.updates <- []telegram.Update{update(9, "/queue")}
-	h.sentAll(t, "a: 2 pending", "b: 1 pending, next: b1")
+	h.sentAll(t, "Current project: b", "a: working, 2 waiting, next: a2", "b: 1 waiting, next: b1")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
