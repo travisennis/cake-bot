@@ -23,8 +23,9 @@ type Config struct {
 
 // Routing configures deterministic project selection for ordinary messages.
 type Routing struct {
-	Reply  bool `json:"reply"`
-	Prefix bool `json:"prefix"`
+	Topics string `json:"topics,omitempty"`
+	Reply  bool   `json:"reply"`
+	Prefix bool   `json:"prefix"`
 }
 
 // Lanes configures per-project scheduling and message coalescing.
@@ -59,6 +60,12 @@ func Load(path string) (Config, error) {
 	}
 	if err = d.Decode(new(any)); err != io.EOF {
 		return c, errors.New("configuration must contain exactly one JSON object")
+	}
+	if c.Routing.Topics == "" {
+		c.Routing.Topics = "off"
+	}
+	if c.Routing.Topics != "off" && c.Routing.Topics != "auto" {
+		return c, errors.New("routing.topics must be off or auto")
 	}
 	if c.OwnerID <= 0 {
 		return c, errors.New("owner_id must be your positive numeric Telegram user ID")

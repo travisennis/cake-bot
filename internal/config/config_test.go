@@ -119,11 +119,11 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	if lanes != wantLanes {
 		t.Fatalf("example lanes = %+v, want %+v", lanes, wantLanes)
 	}
-	var routing map[string]bool
+	var routing Routing
 	if err := json.Unmarshal(raw["routing"], &routing); err != nil {
 		t.Fatalf("example routing: %v", err)
 	}
-	if len(routing) != 2 || !routing["reply"] || !routing["prefix"] {
+	if routing.Topics != "off" || !routing.Reply || !routing.Prefix {
 		t.Fatalf("example routing = %+v, want reply and prefix only", routing)
 	}
 
@@ -148,7 +148,7 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Lanes != wantLanes || loaded.Routing != (Routing{Reply: true, Prefix: true}) {
+	if loaded.Lanes != wantLanes || loaded.Routing != (Routing{Topics: "off", Reply: true, Prefix: true}) {
 		t.Fatalf("loaded example lanes/routing = %+v %+v", loaded.Lanes, loaded.Routing)
 	}
 }

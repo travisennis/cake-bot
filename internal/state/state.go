@@ -13,6 +13,7 @@ import (
 )
 
 type Job struct {
+	ThreadID         int64   `json:"thread_id,omitempty"`
 	UpdateIDs        []int64 `json:"update_ids,omitempty"`
 	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
 	SourceMessageIDs []int64 `json:"source_message_ids,omitempty"`
@@ -34,6 +35,7 @@ func (j Job) Label() string {
 }
 
 type Lane struct {
+	PauseID    int64 `json:"pause_update_id,omitempty"`
 	Pending    []Job `json:"pending,omitempty"`
 	Active     *Job  `json:"active,omitempty"`
 	Compacting bool  `json:"compacting,omitempty"`
@@ -41,11 +43,18 @@ type Lane struct {
 }
 
 type Button struct {
+	URL          string `json:"url,omitempty"`
 	Text         string `json:"text"`
 	CallbackData string `json:"callback_data"`
 }
 
 type Reply struct {
+	ThreadID         int64      `json:"thread_id,omitempty"`
+	ReceiptID        int64      `json:"receipt_id,omitempty"`
+	BurstID          int64      `json:"burst_id,omitempty"`
+	EditID           int64      `json:"edit_id,omitempty"`
+	Directory        bool       `json:"directory,omitempty"`
+	PinID            int64      `json:"pin_id,omitempty"`
 	ChatID           int64      `json:"chat_id"`
 	Text             string     `json:"text"`
 	ReplyToMessageID int64      `json:"reply_to_message_id,omitempty"`
@@ -63,17 +72,39 @@ type ReplyEntry struct {
 // first so a long-lived bridge cannot grow state without limit.
 const ReplyIndexLimit = 1000
 
+// Choice is an acknowledged update awaiting an explicit destination.
+type Choice struct {
+	UpdateID  int64             `json:"update_id"`
+	MessageID int64             `json:"message_id"`
+	ThreadID  int64             `json:"thread_id,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Text      string            `json:"text,omitempty"`
+	Projects  []string          `json:"projects"`
+	Snapshots map[string]string `json:"snapshots,omitempty"`
+}
+
+type BurstReceipt struct {
+	BurstID   int64 `json:"burst_id"`
+	MessageID int64 `json:"message_id"`
+}
+
 type Data struct {
-	OwnerID         int64             `json:"owner_id,omitempty"`
-	ProjectPaths    map[string]string `json:"project_paths,omitempty"`
-	PendingDelivery *Reply            `json:"pending_delivery,omitempty"`
-	FailedReplies   []Reply           `json:"failed_replies,omitempty"`
-	Offset          int64             `json:"offset"`
-	DefaultLane     string            `json:"default_lane,omitempty"`
-	ReplyIndex      []ReplyEntry      `json:"reply_index,omitempty"`
-	Sessions        map[string]string `json:"sessions"`
-	Lanes           map[string]*Lane  `json:"lanes,omitempty"`
-	Outbox          []Reply           `json:"outbox"`
+	Choices map[string]Choice `json:"choices,omitempty"`
+	// A zero thread ID records creation intent before contacting Telegram.
+	Topics          map[string]int64        `json:"topics,omitempty"`
+	BotID           int64                   `json:"bot_id,omitempty"`
+	DirectoryID     int64                   `json:"directory_id,omitempty"`
+	Receipts        map[string]BurstReceipt `json:"burst_receipts,omitempty"`
+	OwnerID         int64                   `json:"owner_id,omitempty"`
+	ProjectPaths    map[string]string       `json:"project_paths,omitempty"`
+	PendingDelivery *Reply                  `json:"pending_delivery,omitempty"`
+	FailedReplies   []Reply                 `json:"failed_replies,omitempty"`
+	Offset          int64                   `json:"offset"`
+	DefaultLane     string                  `json:"default_lane,omitempty"`
+	ReplyIndex      []ReplyEntry            `json:"reply_index,omitempty"`
+	Sessions        map[string]string       `json:"sessions"`
+	Lanes           map[string]*Lane        `json:"lanes,omitempty"`
+	Outbox          []Reply                 `json:"outbox"`
 
 	// Legacy global queue fields, read once and cleared by MigrateLanes.
 	Project string `json:"project,omitempty"`

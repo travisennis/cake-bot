@@ -36,21 +36,21 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		CakeBinary:     "/opt/cake",
 		StatePath:      "/tmp/state.json",
 		Lanes:          config.Lanes{MaxConcurrent: 3, MaxPendingPerProject: 7, Coalesce: false},
-		Routing:        config.Routing{Reply: false, Prefix: true},
+		Routing:        config.Routing{Topics: "off", Reply: false, Prefix: true},
 		Compaction:     config.Compaction{Enabled: true, Binary: "/opt/cake-compact", ThresholdPercent: 75, KeepTokens: 20000},
 	})
 	want := "config: /tmp/config.json\n" +
 		"projects:\n" +
 		"  alpha: /tmp/alpha\n" +
 		"  zeta: /tmp/zeta\n" +
-		"default_project: alpha\n" +
+		"default_project: alpha (initial selection)\n" +
 		"cake_binary: /opt/cake\n" +
 		"state_path: /tmp/state.json\n" +
 		"lanes:\n" +
 		"  max_concurrent: 3\n" +
 		"  max_pending_per_project: 7\n" +
 		"  coalesce: false\n" +
-		"routing:\n" +
+		"routing:\n  topics: off\n" +
 		"  reply: false\n" +
 		"  prefix: true\n" +
 		"compaction:\n" +

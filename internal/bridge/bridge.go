@@ -20,9 +20,13 @@ import (
 )
 
 type Telegram interface {
+	GetMe(context.Context) (telegram.BotInfo, error)
+	CreateTopic(context.Context, int64, string) (int64, error)
+	SendToThread(context.Context, int64, string, int64, int64, [][]telegram.InlineKeyboardButton) ([]telegram.Message, error)
+	Edit(context.Context, int64, int64, string, [][]telegram.InlineKeyboardButton) error
+	React(context.Context, int64, int64) error
+	Pin(context.Context, int64, int64) error
 	GetUpdates(context.Context, int64) ([]telegram.Update, error)
-	SendMessage(context.Context, int64, string, int64) ([]telegram.Message, error)
-	SendMessageWithKeyboard(context.Context, int64, string, int64, [][]telegram.InlineKeyboardButton) ([]telegram.Message, error)
 	AnswerCallbackQuery(context.Context, string, string) error
 	SetMyCommands(context.Context, int64, []telegram.BotCommand) error
 }
@@ -52,6 +56,7 @@ type Bridge struct {
 	Runner    Runner
 	Compactor Compactor
 	Logger    *log.Logger
+	topicBot  string
 }
 type batch struct {
 	updates []telegram.Update
@@ -105,6 +110,7 @@ type scheduler struct {
 	names      []string
 	next       int
 	stopAll    *stopAllConfirmation
+	epoch      string
 }
 
 // Run owns all state mutations. Network and cake workers communicate through channels.
@@ -142,22 +148,33 @@ func (b *Bridge) Run(ctx context.Context) error {
 		return err
 	}
 	d.TrimReplyIndex()
+	if err := b.setupTopics(ctx, d, names); err != nil {
+		return err
+	}
+	epoch, err := newStopToken()
+	if err != nil {
+		return err
+	}
+	s := &scheduler{running: make(map[string]*jobRun), compacting: make(map[string]*compactionRun), names: names, epoch: epoch}
 	if d.PendingDelivery != nil {
 		d.FailedReplies = append(d.FailedReplies, *d.PendingDelivery)
 		d.PendingDelivery = nil
 		b.reply(b.Config.OwnerID, "A reply delivery was interrupted. Use /status and /retry to recover it; retrying may duplicate a message.")
 	}
+	b.updateDirectory(d)
 	for _, name := range names {
 		lane := d.Lanes[name]
 		if lane.Active == nil {
 			continue
 		}
-		chat := b.replyChat(lane.Active.ChatID)
 		job := *lane.Active
-		b.replyTo(chat, fmt.Sprintf("The bridge restarted during your previous task. It may have changed files. I will not repeat it automatically. Queued follow-ups were kept; the lane is held. Use /resume %s to resume them or /stop %s to drop them.", name, name), job.ReplyToMessageID, name)
 		lane.Active = nil
 		lane.Compacting = false
 		lane.Held = true
+		if len(job.UpdateIDs) > 0 {
+			lane.PauseID = job.UpdateIDs[0]
+		}
+		b.jobFeedback(job, fmt.Sprintf("The bridge restarted during your previous task. It may have changed files. I will not repeat it automatically. Queued follow-ups were kept; the lane is held. Use /resume %s to resume them or /stop %s to drop them.", name, name), b.laneButtons(d, s, name))
 	}
 	if err := b.Store.Save(); err != nil {
 		return err
@@ -174,11 +191,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 	sessions := make(chan sessionRequest)
 	messages := make(chan messageEvent)
 	deliveries := make(chan deliveryResult, 1)
-	s := &scheduler{
-		running:    make(map[string]*jobRun),
-		compacting: make(map[string]*compactionRun),
-		names:      names,
-	}
 	sending, stopping := false, false
 	defer func() {
 		stop()
@@ -213,6 +225,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		if !stopping && !sending && len(d.Outbox) > 0 {
 			r := d.Outbox[0]
 			d.Outbox = d.Outbox[1:]
+			b.prepareDelivery(d, &r)
 			d.PendingDelivery = &r
 			if err := b.Store.Save(); err != nil {
 				return err
@@ -293,7 +306,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				}
 			}
 			run.lastText = ev.text
-			b.replyTo(b.replyChat(run.job.ChatID), text, run.job.ReplyToMessageID, run.job.Project)
+			b.jobFeedback(run.job, text, nil)
 			if err := b.Store.Save(); err != nil {
 				ev.ack <- err
 				return err
@@ -341,6 +354,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 				}
 				if !run.canceling {
 					lane.Held = true
+					if len(job.UpdateIDs) > 0 {
+						lane.PauseID = job.UpdateIDs[0]
+					}
 					held = true
 					text += fmt.Sprintf("\nPaused after a failed task. Use /resume %s to resume its queued messages or /stop %s to drop them.", job.Project, job.Project)
 				}
@@ -352,7 +368,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 				text = fmt.Sprintf("Handled %d queued messages as one turn.\n\n%s", count, text)
 			}
 			if text != "" {
-				b.replyTo(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.Project)
+				var buttons [][]state.Button
+				if held {
+					buttons = b.laneButtons(d, s, job.Project)
+				}
+				b.jobFeedback(job, text, buttons)
 			}
 			shouldCompact := !stopping && !held && !run.canceling && got.result.Err == nil && b.Config.Compaction.Enabled && sessionID != ""
 			if shouldCompact {
@@ -395,7 +415,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			job := *lane.Active
 			if text := b.compactionNotice(d.Sessions[job.Project], got.result); text != "" {
-				b.replyTo(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.Project)
+				b.jobFeedback(job, text, nil)
 			}
 			lane.Active = nil
 			lane.Compacting = false
@@ -409,6 +429,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if r == nil {
 				return errors.New("reply delivery completed without a pending reply")
 			}
+			b.finishDelivery(d, *r, got)
 			for _, message := range got.messages {
 				d.RecordReply(message.MessageID, r.Project)
 			}
@@ -489,7 +510,7 @@ func (b *Bridge) takePending(lane *state.Lane) []state.Job {
 	count := 1
 	if b.Config.Lanes.Coalesce {
 		count = 0
-		for count < len(lane.Pending) && count < b.Config.Lanes.MaxPendingPerProject && lane.Pending[count].Kind == "" {
+		for count < len(lane.Pending) && count < b.Config.Lanes.MaxPendingPerProject && lane.Pending[count].Kind == "" && lane.Pending[count].ThreadID == lane.Pending[0].ThreadID {
 			count++
 		}
 		if count == 0 {
@@ -510,6 +531,7 @@ func mergeJobs(jobs []state.Job) state.Job {
 	last := jobs[len(jobs)-1]
 	merged := state.Job{
 		ChatID:           last.ChatID,
+		ThreadID:         last.ThreadID,
 		Project:          jobs[0].Project,
 		ReplyToMessageID: last.ReplyToMessageID,
 	}
@@ -561,7 +583,7 @@ func (b *Bridge) dispatchControl(d *state.Data, s *scheduler) error {
 			job := lane.Pending[0]
 			lane.Pending = lane.Pending[1:]
 			delete(d.Sessions, name)
-			b.replyTo(b.replyChat(job.ChatID), "Started a fresh conversation.", job.ReplyToMessageID, name)
+			b.jobFeedback(job, "Started a fresh conversation.", nil)
 			if err := b.Store.Save(); err != nil {
 				return err
 			}
@@ -654,20 +676,16 @@ func (b *Bridge) projectLabel(project string) string {
 // several projects configured, the destination label keeps later messages
 // recognizable even when the user has switched context.
 func (b *Bridge) replyTo(chat int64, text string, replyToMessageID int64, project string) {
-	b.queueReply(chat, text, replyToMessageID, project, nil)
+	b.queueInThread(chat, text, replyToMessageID, 0, project, nil)
 }
 
-// replyKeyboard attaches an inline keyboard to the first chunk of a reply.
-func (b *Bridge) replyKeyboard(chat int64, text string, replyToMessageID int64, project string, buttons [][]state.Button) {
-	b.queueReply(chat, text, replyToMessageID, project, buttons)
-}
-
-func (b *Bridge) queueReply(chat int64, text string, replyToMessageID int64, project string, buttons [][]state.Button) {
+func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, threadID int64, project string, buttons [][]state.Button) {
 	text = b.projectLabel(project) + text
 	for i, chunk := range telegram.Split(text) {
 		reply := state.Reply{
 			ChatID:           chat,
 			Text:             chunk,
+			ThreadID:         threadID,
 			ReplyToMessageID: replyToMessageID,
 			Project:          project,
 		}
@@ -679,26 +697,36 @@ func (b *Bridge) queueReply(chat int64, text string, replyToMessageID int64, pro
 }
 
 func (b *Bridge) sendReply(ctx context.Context, reply state.Reply) ([]telegram.Message, error) {
-	if len(reply.Buttons) == 0 {
-		return b.Telegram.SendMessage(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID)
-	}
 	keyboard := make([][]telegram.InlineKeyboardButton, 0, len(reply.Buttons))
 	for _, row := range reply.Buttons {
 		buttons := make([]telegram.InlineKeyboardButton, 0, len(row))
 		for _, button := range row {
-			if button.Text == "" || button.CallbackData == "" {
+			if button.Text == "" || (button.CallbackData == "" && button.URL == "") {
 				continue
 			}
-			buttons = append(buttons, telegram.InlineKeyboardButton{Text: button.Text, CallbackData: button.CallbackData})
+			buttons = append(buttons, telegram.InlineKeyboardButton{Text: button.Text, CallbackData: button.CallbackData, URL: button.URL})
 		}
 		if len(buttons) > 0 {
 			keyboard = append(keyboard, buttons)
 		}
 	}
-	if len(keyboard) == 0 {
-		return b.Telegram.SendMessage(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID)
+	if reply.PinID > 0 {
+		return nil, b.Telegram.Pin(ctx, reply.ChatID, reply.PinID)
 	}
-	return b.Telegram.SendMessageWithKeyboard(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID, keyboard)
+	if reply.ReceiptID > 0 && b.Telegram.React(ctx, reply.ChatID, reply.ReceiptID) == nil {
+		return nil, nil
+	}
+	if reply.EditID > 0 {
+		err := b.Telegram.Edit(ctx, reply.ChatID, reply.EditID, reply.Text, keyboard)
+		if err == nil {
+			return []telegram.Message{{MessageID: reply.EditID}}, nil
+		}
+		// A deleted feedback message can be replaced at its original destination.
+		if !telegram.MissingEdit(err) {
+			return nil, err
+		}
+	}
+	return b.Telegram.SendToThread(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID, reply.ThreadID, keyboard)
 }
 
 func (b *Bridge) replyChat(chat int64) int64 {
@@ -731,10 +759,7 @@ const (
 func projectPickerButtons(names []string) [][]state.Button {
 	rows := make([][]state.Button, 0, (len(names)+1)/projectButtonsPerRow)
 	for _, name := range names {
-		data := projectCallbackPrefix + name
-		if len(data) > projectCallbackLimit {
-			continue
-		}
+		data := projectKey(name)
 		button := state.Button{Text: name, CallbackData: data}
 		if len(rows) == 0 || len(rows[len(rows)-1]) == projectButtonsPerRow {
 			rows = append(rows, []state.Button{button})
@@ -743,19 +768,6 @@ func projectPickerButtons(names []string) [][]state.Button {
 		rows[len(rows)-1] = append(rows[len(rows)-1], button)
 	}
 	return rows
-}
-
-func projectButtonCount(rows [][]state.Button) int {
-	count := 0
-	for _, row := range rows {
-		count += len(row)
-	}
-	return count
-}
-
-func projectCallbackName(data string) (string, bool) {
-	name, ok := strings.CutPrefix(data, projectCallbackPrefix)
-	return name, ok && name != ""
 }
 
 func newStopToken() (string, error) {
@@ -836,20 +848,21 @@ func (b *Bridge) requestStopAll(m *telegram.Message, d *state.Data, s *scheduler
 		{Text: "Stop all projects", CallbackData: stopAllCallbackPrefix + stopAllConfirmChoice + ":" + token},
 		{Text: "Keep working", CallbackData: stopAllCallbackPrefix + stopAllKeepChoice + ":" + token},
 	}}
-	b.replyKeyboard(m.Chat.ID, text, m.MessageID, "", buttons)
+	b.respond(m, text, "", buttons)
 }
 
 func (b *Bridge) sendProjectPicker(m *telegram.Message, d *state.Data, s *scheduler) {
+	if b.hasTopics() {
+		b.topicDirectory(m, d, s)
+		return
+	}
 	if len(s.names) == 1 {
 		b.replyTo(m.Chat.ID, "Current project: "+d.DefaultLane+"\nProjects: "+strings.Join(s.names, ", "), m.MessageID, "")
 		return
 	}
 	buttons := projectPickerButtons(s.names)
 	text := "Current project: " + d.DefaultLane + "\nTap a project to switch. Queued work is unchanged."
-	if projectButtonCount(buttons) < len(s.names) {
-		text += "\nSome aliases are too long for buttons; use /switch <name>."
-	}
-	b.replyKeyboard(m.Chat.ID, text, m.MessageID, "", buttons)
+	b.respond(m, text, "", buttons)
 }
 
 func callbackAllowed(cq *telegram.CallbackQuery, owner int64) bool {
@@ -858,6 +871,9 @@ func callbackAllowed(cq *telegram.CallbackQuery, owner int64) bool {
 }
 
 func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery, d *state.Data, s *scheduler) {
+	if b.handleProjectAction(ctx, cq, d, s) {
+		return
+	}
 	if strings.HasPrefix(cq.Data, stopAllCallbackPrefix) {
 		choice, token, ok := stopAllCallback(cq.Data)
 		if !ok {
@@ -867,16 +883,28 @@ func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery,
 		b.handleStopAllCallback(ctx, cq, d, s, choice, token)
 		return
 	}
-	name, ok := projectCallbackName(cq.Data)
-	if !ok {
+	if !strings.HasPrefix(cq.Data, projectCallbackPrefix) && !strings.HasPrefix(cq.Data, "project#") {
 		b.answerCallback(ctx, cq.ID, "Unknown picker action.")
 		return
+	}
+	name := ""
+	for _, n := range s.names {
+		if projectKey(n) == cq.Data {
+			name = n
+			break
+		}
 	}
 	if !projectConfigured(name, s.names) {
 		b.answerCallback(ctx, cq.ID, "That project is no longer configured. Use /switch.")
 		return
 	}
+	if cq.Message.MessageThreadID != 0 || b.targetThread(name) > 0 {
+		b.topicDirectory(cq.Message, d, s)
+		b.answerCallback(ctx, cq.ID, "Open the project from the directory.")
+		return
+	}
 	d.DefaultLane = name
+	b.updateDirectory(d)
 	b.replyTo(cq.Message.Chat.ID, "Default project set to "+b.Config.Projects[name]+". Queued work is unchanged.", cq.Message.MessageID, "")
 	b.answerCallback(ctx, cq.ID, "Switched to "+name+".")
 }
@@ -921,45 +949,6 @@ func (b *Bridge) answerCallback(ctx context.Context, id, text string) {
 	}()
 }
 
-// routeMessage applies deterministic routing in precedence order: reply, alias
-// prefix, default lane. It never mutates the default lane or calls a model.
-func routeMessage(m *telegram.Message, d *state.Data, projects []string, routing config.Routing) (project, prompt string) {
-	text := strings.TrimSpace(m.Text)
-	if routing.Reply && m.ReplyToMessage != nil {
-		if project, ok := d.ReplyProject(m.ReplyToMessage.MessageID); ok && projectConfigured(project, projects) {
-			return project, text
-		}
-	}
-	if routing.Prefix {
-		if project, prompt, ok := aliasPrefix(text, projects); ok {
-			return project, prompt
-		}
-	}
-	return d.DefaultLane, text
-}
-
-func aliasPrefix(text string, projects []string) (project, prompt string, ok bool) {
-	i := strings.IndexByte(text, ':')
-	if i <= 0 {
-		return "", "", false
-	}
-	candidate := text[:i]
-	match := ""
-	for _, name := range projects {
-		if name == candidate {
-			match = name
-			break
-		}
-		if match == "" && strings.EqualFold(name, candidate) {
-			match = name
-		}
-	}
-	if match == "" {
-		return "", "", false
-	}
-	return match, strings.TrimSpace(text[i+1:]), true
-}
-
 func projectConfigured(project string, projects []string) bool {
 	for _, name := range projects {
 		if name == project {
@@ -967,29 +956,6 @@ func projectConfigured(project string, projects []string) bool {
 		}
 	}
 	return false
-}
-
-// commandTarget resolves the project a slash command acts on. A valid explicit
-// project argument wins, then a reply to a recorded bot message, then the
-// current project. Commands honor routing.reply like ordinary replies.
-func (b *Bridge) commandTarget(m *telegram.Message, d *state.Data, s *scheduler, arg string) (string, bool) {
-	if arg != "" {
-		if !projectConfigured(arg, s.names) {
-			b.replyTo(m.Chat.ID, "Unknown project. Use /project to list configured projects.", m.MessageID, "")
-			return "", false
-		}
-		return arg, true
-	}
-	if b.Config.Routing.Reply && m.ReplyToMessage != nil {
-		if project, ok := d.ReplyProject(m.ReplyToMessage.MessageID); ok {
-			if projectConfigured(project, s.names) {
-				return project, true
-			}
-			b.replyTo(m.Chat.ID, "This reply is linked to a project that is no longer configured. Send the command with a project name.", m.MessageID, "")
-			return "", false
-		}
-	}
-	return d.DefaultLane, true
 }
 
 func fieldArg(fields []string) string {
@@ -1037,22 +1003,32 @@ func (b *Bridge) compactionNotice(sessionID string, res compact.Result) string {
 
 func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 	m := u.Message
-	reply := func(text string) {
-		b.replyTo(m.Chat.ID, text, m.MessageID, "")
-	}
-	replyProject := func(text, project string) {
-		b.replyTo(m.Chat.ID, text, m.MessageID, project)
-	}
 	text := strings.TrimSpace(m.Text)
-	if text == "" {
-		reply("Send a text message; attachments and voice messages are not supported yet.")
+	fields := strings.Fields(text)
+	reply := func(text string) { b.respond(m, text, "", nil) }
+	if len(fields) == 0 {
+		if m.TopicCreated == nil {
+			reply("Send a text message; attachments and voice messages are not supported yet.")
+		}
 		return
 	}
-	fields := strings.Fields(text)
 	command := strings.SplitN(fields[0], "@", 2)[0]
+	topic := b.topicProject(m.MessageThreadID)
 	switch command {
-	case "/start", "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help\nWith several projects, project replies start with the project name.")
+	case "/bind":
+		b.bindTopic(m, d, s, fields)
+		return
+	case "/start":
+		if len(s.names) == 1 {
+			reply("You’re in " + d.DefaultLane + ". Send a task.")
+		} else if b.hasTopics() {
+			b.topicDirectory(m, d, s)
+		} else {
+			b.updateDirectory(d)
+			b.sendProjectPicker(m, d, s)
+		}
+	case "/help":
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/resend — alias for /retry\n/to <project> <task> — send once without switching\n/help — this help\nBare /cancel now stops one project. Use /stop all to stop every project.\nWith several projects, project replies start with the project name.")
 	case "/project", "/switch":
 		if len(fields) == 1 {
 			b.sendProjectPicker(m, d, s)
@@ -1062,27 +1038,81 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			reply("Usage: " + command + " [name]")
 			return
 		}
-		path, ok := b.Config.Projects[fields[1]]
-		if !ok {
-			reply("Unknown project. Use /project to list configured projects.")
+		b.routeInput(u, d, s, "/switch", fields[1], "")
+	case "/to":
+		if len(fields) < 3 {
+			reply("Usage: /to <project> <task>")
 			return
 		}
-		d.DefaultLane = fields[1]
-		reply("Default project set to " + path + ". Queued work is unchanged.")
-	case "/new":
+		task := oneOffPrompt(text, fields)
+		b.routeInput(u, d, s, "", fields[1], task)
+	case "/new", "/resume", "/continue", "/stop", "/cancel":
 		if len(fields) > 2 {
-			reply("Usage: /new [project]")
+			reply("Usage: " + command + " [project]")
 			return
 		}
-		target, ok := b.commandTarget(m, d, s, fieldArg(fields))
-		if !ok {
+		if fieldArg(fields) == "all" && command != "/new" {
+			if m.MessageThreadID != 0 {
+				reply("Open General for controls that affect all projects.")
+				return
+			}
+			if command == "/stop" || command == "/cancel" {
+				b.requestStopAll(m, d, s)
+				return
+			}
+			resumed := 0
+			for _, lane := range d.Lanes {
+				if lane.Held {
+					lane.Held = false
+					resumed++
+				}
+			}
+			if resumed == 0 {
+				reply("No held lanes.")
+			} else {
+				reply(fmt.Sprintf("Resumed %d held lane(s).", resumed))
+			}
 			return
 		}
-		lane, ok := d.Lanes[target]
-		if !ok || lane == nil {
-			reply("Unknown project. Use /project to list configured projects.")
+		b.routeInput(u, d, s, command, fieldArg(fields), "")
+	case "/status", "/queue":
+		b.showStatus(m, d, s, topic)
+	case "/resend", "/retry":
+		if len(d.FailedReplies) == 0 {
+			reply("No failed replies.")
 			return
 		}
+		affected := map[string]string{}
+		for _, r := range d.FailedReplies {
+			name := r.Project
+			if name == "" {
+				name = "shared chat"
+			}
+			affected[name] = ""
+		}
+		reply("Resending Telegram replies for " + strings.Join(projectNames(affected), ", ") + ". Uncertain deliveries may appear twice.")
+		d.Outbox = append(d.Outbox, d.FailedReplies...)
+		d.FailedReplies = nil
+	default:
+		if strings.HasPrefix(text, "/") {
+			reply("Unknown command. Use /help.")
+			return
+		}
+		b.routeInput(u, d, s, "", "", text)
+	}
+}
+
+func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string) {
+	replyProject := func(text, project string) { b.respondToProject(m, text, project, nil) }
+	lane := d.Lanes[target]
+	switch command {
+	case "":
+		b.enqueueTask(d, s, m, updateID, target, prompt, "Task queued.", b.targetThread(target))
+	case "/switch":
+		d.DefaultLane = target
+		b.respond(m, "Default project set to "+b.Config.Projects[target]+". Queued work is unchanged.", "", nil)
+		b.updateDirectory(d)
+	case "/new":
 		if lane.Held {
 			replyProject("Paused after a failed task. Use /resume "+target+" to resume its pending messages or /stop "+target+" to reset it.", target)
 			return
@@ -1097,52 +1127,16 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			return
 		}
 		lane.Pending = append(lane.Pending, state.Job{
-			UpdateIDs:        []int64{u.UpdateID},
+			UpdateIDs:        []int64{updateID},
 			SourceMessageIDs: []int64{m.MessageID},
 			ChatID:           m.Chat.ID,
 			Project:          target,
-			ReplyToMessageID: m.MessageID,
+			ThreadID:         b.targetThread(target),
+			ReplyToMessageID: sourceReply(m, b.targetThread(target)),
 			Kind:             state.JobNew,
 		})
 		replyProject("Queued /new after its pending work.", target)
-	case "/status", "/queue":
-		reply(statusText(d, s.names))
-	case "/retry":
-		if len(d.FailedReplies) == 0 {
-			reply("No failed replies.")
-			return
-		}
-		d.Outbox = append(d.Outbox, d.FailedReplies...)
-		d.FailedReplies = nil
 	case "/resume", "/continue":
-		if len(fields) > 2 {
-			reply("Usage: " + command + " [project|all]")
-			return
-		}
-		if len(fields) == 2 && fields[1] == "all" {
-			resumed := 0
-			for _, name := range s.names {
-				if lane := d.Lanes[name]; lane != nil && lane.Held {
-					lane.Held = false
-					resumed++
-				}
-			}
-			if resumed == 0 {
-				reply("No held lanes.")
-			} else {
-				reply(fmt.Sprintf("Resumed %d held lane(s).", resumed))
-			}
-			return
-		}
-		target, ok := b.commandTarget(m, d, s, fieldArg(fields))
-		if !ok {
-			return
-		}
-		lane, ok := d.Lanes[target]
-		if !ok || lane == nil {
-			reply("Unknown project. Use /project to list configured projects.")
-			return
-		}
 		if !lane.Held {
 			replyProject("Not held.", target)
 			return
@@ -1154,86 +1148,80 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			replyProject("Resumed. Its pending messages will run now.", target)
 		}
 	case "/stop", "/cancel":
-		if len(fields) > 2 {
-			reply("Usage: " + command + " [project|all]")
-			return
-		}
-		if len(fields) == 2 && fields[1] == "all" {
-			b.requestStopAll(m, d, s)
-			return
-		}
-		target, ok := b.commandTarget(m, d, s, fieldArg(fields))
-		if !ok {
-			return
-		}
+		count := len(lane.Pending)
 		active := b.cancelLane(d, s, target)
 		if active {
-			replyProject("Cancellation requested; queued messages were cleared. Completed work is not undone.", target)
+			replyProject(fmt.Sprintf("Cancellation requested. Cleared %s. Completed work is not undone.", pendingLabel(count)), target)
 		} else {
-			replyProject("No active task. Its queue was cleared.", target)
+			replyProject(fmt.Sprintf("No active task. Cleared %s.", pendingLabel(count)), target)
 		}
-	default:
-		if strings.HasPrefix(text, "/") {
-			reply("Unknown command. Use /help.")
-			return
-		}
-		project, prompt := routeMessage(m, d, s.names, b.Config.Routing)
-		b.enqueueTask(d, s, m, u.UpdateID, project, prompt, "Task queued.")
+
 	}
 }
 
-func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt, ack string) bool {
+func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt, ack string, threadID int64) bool {
 	lane := d.Lanes[project]
 	if lane == nil {
-		b.replyTo(m.Chat.ID, "The selected project is unavailable. Use /project to select a configured project.", m.MessageID, "")
+		b.respond(m, "The selected project is unavailable. Use /project to select a configured project.", "", nil)
 		return false
 	}
 	if prompt == "" {
-		b.replyTo(m.Chat.ID, "Send a task after the project prefix.", m.MessageID, project)
+		b.respondToProject(m, "Send a task after the project prefix.", project, nil)
 		return false
 	}
 	if lane.Held {
-		b.replyTo(m.Chat.ID, "Paused after a failed task. Use /resume "+project+" to resume its pending messages or /stop "+project+" to reset it.", m.MessageID, project)
+		b.respondToProject(m, "Paused after a failed task. Use /resume "+project+" to resume its pending messages or /stop "+project+" to reset it.", project, b.laneButtons(d, s, project))
 		return false
 	}
 	if len(lane.Pending) >= b.Config.Lanes.MaxPendingPerProject {
-		b.replyTo(m.Chat.ID, fmt.Sprintf("Queue is full (%d messages). Wait or use /stop %s.", b.Config.Lanes.MaxPendingPerProject, project), m.MessageID, project)
+		b.respondToProject(m, fmt.Sprintf("Queue is full (%d messages). Wait or use /stop %s.", b.Config.Lanes.MaxPendingPerProject, project), project, nil)
 		return false
 	}
-	joined := b.Config.Lanes.Coalesce && len(lane.Pending) > 0 && lane.Pending[len(lane.Pending)-1].Kind == ""
+
 	job := state.Job{
 		UpdateIDs:        []int64{updateID},
 		ChatID:           m.Chat.ID,
 		Project:          project,
 		Prompt:           prompt,
-		ReplyToMessageID: m.MessageID,
+		ThreadID:         threadID,
+		ReplyToMessageID: sourceReply(m, threadID),
 	}
 	if m.MessageID > 0 {
 		job.SourceMessageIDs = []int64{m.MessageID}
 	}
 	lane.Pending = append(lane.Pending, job)
-	if !joined {
-		b.replyTo(m.Chat.ID, ack, m.MessageID, project)
-	}
+	b.queueReceipt(m, d, s, job, ack)
 	return true
 }
 
 func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 	m := u.EditedMessage
 	reply := func(text string) {
-		b.replyTo(m.Chat.ID, text, m.MessageID, "")
+		b.respond(m, text, "", nil)
 	}
 	replyProject := func(text, project string) {
-		b.replyTo(m.Chat.ID, text, m.MessageID, project)
+		b.respondToProject(m, text, project, nil)
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
 		reply("Send a text message; attachments and voice messages are not supported yet.")
 		return
 	}
-	if strings.HasPrefix(text, "/") {
+	fields := strings.Fields(text)
+	oneOff := strings.SplitN(fields[0], "@", 2)[0] == "/to" && len(fields) >= 3
+	if strings.HasPrefix(text, "/") && !oneOff {
 		reply("Edited commands are not supported. Send the command as a new message.")
 		return
+	}
+	promptFor := func(name string) string {
+		if oneOff {
+			dest := matches(s.names, fields[1])
+			if len(dest) != 1 || dest[0] != name {
+				return ""
+			}
+			return oneOffPrompt(text, fields)
+		}
+		return editedPrompt(text, name, b.Config.Routing)
 	}
 	for _, name := range s.names {
 		lane := d.Lanes[name]
@@ -1249,9 +1237,9 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 				replyProject("That queued command cannot be edited. Use /stop "+name+" to drop it.", name)
 				return
 			}
-			prompt := editedPrompt(text, name, b.Config.Routing)
+			prompt := promptFor(name)
 			if prompt == "" {
-				replyProject("Send a task after the project prefix.", name)
+				replyProject("Keep the original project and include the revised task.", name)
 				return
 			}
 			job.Prompt = prompt
@@ -1264,8 +1252,12 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 		if lane == nil || lane.Active == nil || !jobHasMessage(*lane.Active, m.MessageID) {
 			continue
 		}
-		project, prompt := routeMessage(m, d, s.names, b.Config.Routing)
-		b.enqueueTask(d, s, m, u.UpdateID, project, prompt, "Edited message queued.")
+		prompt := promptFor(name)
+		if prompt == "" {
+			replyProject("Keep the original project and include the revised task.", name)
+			return
+		}
+		b.enqueueTask(d, s, m, u.UpdateID, name, prompt, "Edited message queued.", lane.Active.ThreadID)
 		return
 	}
 	reply("That message is no longer queued. Send it as a new message if needed.")
@@ -1274,8 +1266,8 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 func editedPrompt(text, project string, routing config.Routing) string {
 	text = strings.TrimSpace(text)
 	if routing.Prefix {
-		if match, prompt, ok := aliasPrefix(text, []string{project}); ok && match == project {
-			return prompt
+		if alias, prompt, ok := strings.Cut(text, ":"); ok && strings.EqualFold(alias, project) {
+			return strings.TrimSpace(prompt)
 		}
 	}
 	return text

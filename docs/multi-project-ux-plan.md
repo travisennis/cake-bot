@@ -1,18 +1,18 @@
 # Make projects visible in cake-bot
 
-**Implementation plan · 2026-12-02 · Slice 1 started 2026-12-03**
+**Implementation plan · 2026-12-02**
 
 Give each configured project a named topic in the owner's private Telegram chat. Opening a topic selects both the working directory and the project's saved Cake conversation. In a chat without topics, show the current project and make switching a single tap.
 
 **First-release acceptance test:** With `cake` running and capacity set to one, open `cake-repl`, send a task, see why it is waiting, and withdraw it. The original `cake` task finishes normally. A person should be able to do this from their phone without looking up a command.
 
-**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The inline project picker is implemented for `/project` and `/switch`. Global-stop confirmation is implemented for `/stop all` and `/cancel all`. The primary commands are registered in Telegram's owner-scoped command menu. Slice 1 is complete.
+**Implementation status · 2026-12-03.** The bridge implements the three slices. The two-project acceptance scenario, expired Stop replies, durable destination choices, topic reuse, receipts and recovery controls have fake Telegram and Cake coverage in [the bridge workflow tests](../internal/bridge/project_flow_test.go). Topic mode is opt-in. Live deployment capability and the Telegram phone interface still need a rollout check.
 
 ## First slice: command routing and visibility
 
 With two configured projects, make `cake` current and reply to a recorded `cake-repl` result. `/new`, `/resume`, and `/stop` now resolve that project, including their compatibility aliases, and leave the other project's session, queue, and running job untouched. A reply to a project that can no longer be resolved asks for a destination instead.
 
-The current routing and scheduler decision already describes optional topics and deliberately assigns General to the default project. ADR-004 records the revised command scope; record General behavior when implementing topics. [Current routing decision](adr/002-route-telegram-updates-by-project-lane-and-coalesce-queued-follow-ups.md)
+ADR-004 updates the earlier General routing rule. With multiple projects and topic mode active, General keeps the input until the owner selects its destination. [Current routing decision](adr/002-route-telegram-updates-by-project-lane-and-coalesce-queued-follow-ups.md)
 
 ## Current-first status
 
@@ -24,7 +24,7 @@ When several projects are configured, project-addressed replies lead with `proje
 
 ## Project picker
 
-`/project` and `/switch` with no argument show the current project and an inline keyboard with one button per configured alias. A tap makes that project the durable default, replies with the resolved directory, and leaves every lane's queue and running turn untouched. The picker never invokes Cake. Callback buttons carry the alias, so a button for a project removed from the configuration is rejected. `/project <name>` and `/switch <name>` remain text shortcuts. A single-project chat lists that project without a redundant button.
+`/project` and `/switch` with no argument show the current project and an inline keyboard with one button per configured alias. A tap makes that project the durable default, replies with the resolved directory, and leaves every lane's queue and running turn untouched. The picker never invokes Cake. Callback buttons identify the alias, so a button for a project removed from the configuration is rejected. `/project <name>` and `/switch <name>` remain text shortcuts. A single-project chat lists that project without a redundant button.
 
 ## Global-stop confirmation
 

@@ -12,6 +12,7 @@
     "coalesce": true
   },
   "routing": {
+    "topics": "off",
     "reply": true,
     "prefix": true
   },

@@ -21,13 +21,14 @@ type Chat struct {
 	Type string `json:"type"`
 }
 type Message struct {
-	MessageID       int64    `json:"message_id"`
-	From            *User    `json:"from"`
-	Chat            Chat     `json:"chat"`
-	Text            string   `json:"text"`
-	ReplyToMessage  *Message `json:"reply_to_message,omitempty"`
-	MessageThreadID int64    `json:"message_thread_id,omitempty"`
-	IsTopicMessage  bool     `json:"is_topic_message,omitempty"`
+	TopicCreated    *struct{} `json:"forum_topic_created,omitempty"`
+	MessageID       int64     `json:"message_id"`
+	From            *User     `json:"from"`
+	Chat            Chat      `json:"chat"`
+	Text            string    `json:"text"`
+	ReplyToMessage  *Message  `json:"reply_to_message,omitempty"`
+	MessageThreadID int64     `json:"message_thread_id,omitempty"`
+	IsTopicMessage  bool      `json:"is_topic_message,omitempty"`
 }
 type CallbackQuery struct {
 	ID      string   `json:"id"`
@@ -36,6 +37,7 @@ type CallbackQuery struct {
 	Data    string   `json:"data"`
 }
 type InlineKeyboardButton struct {
+	URL          string `json:"url,omitempty"`
 	Text         string `json:"text"`
 	CallbackData string `json:"callback_data,omitempty"`
 }
@@ -80,10 +82,11 @@ func New(token string) *Client {
 }
 
 type response struct {
-	OK         bool            `json:"ok"`
-	Result     json.RawMessage `json:"result"`
-	ErrorCode  int             `json:"error_code"`
-	Parameters struct {
+	OK          bool            `json:"ok"`
+	Result      json.RawMessage `json:"result"`
+	Description string          `json:"description"`
+	ErrorCode   int             `json:"error_code"`
+	Parameters  struct {
 		RetryAfter int `json:"retry_after"`
 	} `json:"parameters"`
 }
@@ -94,7 +97,10 @@ type replyParameters struct {
 }
 
 // apiError deliberately omits Telegram's arbitrary description and request URL.
-type apiError struct{ code, retryAfter int }
+type apiError struct {
+	code, retryAfter                      int
+	missingThread, missingEdit, unchanged bool
+}
 
 func (e *apiError) Error() string { return fmt.Sprintf("Telegram API error (%d)", e.code) }
 
@@ -125,7 +131,13 @@ func (c *Client) call(ctx context.Context, method string, payload any) (json.Raw
 		if code == 0 {
 			code = resp.StatusCode
 		}
-		return nil, &apiError{code, envelope.Parameters.RetryAfter}
+		return nil, &apiError{
+			code:          code,
+			retryAfter:    envelope.Parameters.RetryAfter,
+			missingThread: strings.Contains(envelope.Description, "message thread not found") || strings.Contains(envelope.Description, "TOPIC_DELETED"),
+			missingEdit:   strings.Contains(envelope.Description, "message to edit not found"),
+			unchanged:     strings.Contains(envelope.Description, "message is not modified"),
+		}
 	}
 	return envelope.Result, nil
 }
@@ -176,7 +188,7 @@ func (c *Client) SetMyCommands(ctx context.Context, chatID int64, commands []Bot
 // messages. replyToMessageID, when positive, threads the first and subsequent
 // chunks to that message.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]Message, error) {
-	return c.sendMessage(ctx, chatID, text, replyToMessageID, nil)
+	return c.sendMessage(ctx, chatID, text, replyToMessageID, 0, nil)
 }
 
 // SendMessageWithKeyboard is SendMessage with one inline keyboard attached to
@@ -185,10 +197,18 @@ func (c *Client) SendMessageWithKeyboard(ctx context.Context, chatID int64, text
 	if len(keyboard) == 0 {
 		return c.SendMessage(ctx, chatID, text, replyToMessageID)
 	}
-	return c.sendMessage(ctx, chatID, text, replyToMessageID, &InlineKeyboardMarkup{InlineKeyboard: keyboard})
+	return c.SendToThread(ctx, chatID, text, replyToMessageID, 0, keyboard)
 }
 
-func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64, markup *InlineKeyboardMarkup) ([]Message, error) {
+func (c *Client) SendToThread(ctx context.Context, chatID int64, text string, replyID, threadID int64, keyboard [][]InlineKeyboardButton) ([]Message, error) {
+	var markup *InlineKeyboardMarkup
+	if len(keyboard) > 0 {
+		markup = &InlineKeyboardMarkup{InlineKeyboard: keyboard}
+	}
+	return c.sendMessage(ctx, chatID, text, replyID, threadID, markup)
+}
+
+func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, markup *InlineKeyboardMarkup) ([]Message, error) {
 	var sent []Message
 	for i, chunk := range Split(text) {
 		for attempt := 0; ; attempt++ {
@@ -206,11 +226,12 @@ func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, rep
 				LinkPreviewOptions struct {
 					IsDisabled bool `json:"is_disabled"`
 				} `json:"link_preview_options"`
+				ThreadID        int64                 `json:"message_thread_id,omitempty"`
 				ReplyParameters *replyParameters      `json:"reply_parameters,omitempty"`
 				ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 			}{chatID, chunk, struct {
 				IsDisabled bool `json:"is_disabled"`
-			}{true}, reply, chunkMarkup})
+			}{true}, threadID, reply, chunkMarkup})
 			if err == nil {
 				var message Message
 				if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
@@ -274,4 +295,48 @@ func Split(text string) []string {
 		result = append(result, b.String())
 	}
 	return result
+}
+
+func (c *Client) CreateTopic(ctx context.Context, chat int64, name string) (int64, error) {
+	result, err := c.call(ctx, "createForumTopic", map[string]any{"chat_id": chat, "name": name})
+	if err != nil {
+		return 0, err
+	}
+	var topic struct {
+		ID int64 `json:"message_thread_id"`
+	}
+	if json.Unmarshal(result, &topic) != nil || topic.ID <= 0 {
+		return 0, errors.New("invalid Telegram topic response")
+	}
+	return topic.ID, nil
+}
+
+func (c *Client) React(ctx context.Context, chat, message int64) error {
+	_, err := c.call(ctx, "setMessageReaction", map[string]any{"chat_id": chat, "message_id": message, "reaction": []map[string]string{{"type": "emoji", "emoji": "👍"}}})
+	return err
+}
+
+func (c *Client) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]InlineKeyboardButton) error {
+	_, err := c.call(ctx, "editMessageText", map[string]any{"chat_id": chat, "message_id": message, "text": text, "reply_markup": InlineKeyboardMarkup{InlineKeyboard: keyboard}})
+	var api *apiError
+	if errors.As(err, &api) && api.unchanged {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) Pin(ctx context.Context, chat, message int64) error {
+	_, err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": chat, "message_id": message, "disable_notification": true})
+	return err
+}
+
+// MissingEdit reports a deleted feedback message that can be replaced.
+func MissingEdit(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.missingEdit
+}
+
+func ThreadMissing(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.missingThread
 }

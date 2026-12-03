@@ -308,3 +308,74 @@ func TestAPIErrorsSanitized(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectTopicAndFeedbackRequests(t *testing.T) {
+	var methods []string
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/botsecret-token/")
+		methods = append(methods, method)
+		var body struct {
+			Chat     int64                          `json:"chat_id"`
+			Thread   int64                          `json:"message_thread_id"`
+			Message  int64                          `json:"message_id"`
+			Name     string                         `json:"name"`
+			Markup   InlineKeyboardMarkup           `json:"reply_markup"`
+			Reaction []struct{ Type, Emoji string } `json:"reaction"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Chat != 3 {
+			t.Errorf("chat %+v", body)
+		}
+		result := "true"
+		switch method {
+		case "createForumTopic":
+			if body.Name != "cake" {
+				t.Error(body.Name)
+			}
+			result = `{"message_thread_id":77}`
+		case "sendMessage":
+			if body.Thread != 77 || body.Markup.InlineKeyboard[0][0].URL != "https://t.me/fixture_bot/77" {
+				t.Error(body)
+			}
+			result = `{"message_id":12}`
+		case "editMessageText":
+			if body.Message != 12 || body.Markup.InlineKeyboard[0][0].CallbackData != "picker" {
+				t.Error(body)
+			}
+		case "pinChatMessage":
+			if body.Message != 12 {
+				t.Error(body)
+			}
+		case "setMessageReaction":
+			if body.Message != 9 || len(body.Reaction) != 1 || body.Reaction[0].Emoji != "👍" || body.Reaction[0].Type != "emoji" {
+				t.Error(body)
+			}
+		default:
+			t.Errorf("unexpected API method %s", method)
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":%s}`, result)
+	})
+	ctx := context.Background()
+	id, err := c.CreateTopic(ctx, 3, "cake")
+	if err != nil || id != 77 {
+		t.Fatal(id, err)
+	}
+	sent, err := c.SendToThread(ctx, 3, "open", 0, id, [][]InlineKeyboardButton{{{Text: "cake", URL: "https://t.me/fixture_bot/77"}}})
+	if err != nil || len(sent) != 1 || sent[0].MessageID != 12 {
+		t.Fatal(sent, err)
+	}
+	if err := c.Edit(ctx, 3, 12, "Current project", [][]InlineKeyboardButton{{{Text: "Switch", CallbackData: "picker"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Pin(ctx, 3, 12); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.React(ctx, 3, 9); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "createForumTopic,sendMessage,editMessageText,pinChatMessage,setMessageReaction" {
+		t.Fatal(methods)
+	}
+}

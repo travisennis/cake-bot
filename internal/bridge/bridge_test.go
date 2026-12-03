@@ -24,6 +24,7 @@ import (
 const testOwner int64 = 123
 
 type sentMessage struct {
+	ThreadID         int64
 	ID               int64
 	ChatID           int64
 	ReplyToMessageID int64
@@ -42,15 +43,22 @@ type commandRegistration struct {
 }
 
 type fakeTelegram struct {
-	updates    chan []telegram.Update
-	offsets    chan int64
-	sent       chan string
-	delivered  chan sentMessage
-	answered   chan answeredCallback
-	commands   chan commandRegistration
-	commandErr error
-	failText   string
-	nextID     atomic.Int64
+	updates     chan []telegram.Update
+	offsets     chan int64
+	sent        chan string
+	delivered   chan sentMessage
+	answered    chan answeredCallback
+	commands    chan commandRegistration
+	commandErr  error
+	info        telegram.BotInfo
+	createErr   error
+	created     []string
+	reactions   chan int64
+	reactionErr error
+	edits       chan sentMessage
+	pins        chan int64
+	failText    string
+	nextID      atomic.Int64
 }
 
 func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram.Update, error) {
@@ -66,19 +74,11 @@ func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram
 		return nil, ctx.Err()
 	}
 }
-func (f *fakeTelegram) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]telegram.Message, error) {
-	return f.send(ctx, chatID, text, replyToMessageID, nil)
-}
-
-func (f *fakeTelegram) SendMessageWithKeyboard(ctx context.Context, chatID int64, text string, replyToMessageID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
-	return f.send(ctx, chatID, text, replyToMessageID, keyboard)
-}
-
-func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, replyToMessageID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
+func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
 	id := f.nextID.Add(1)
 	message := telegram.Message{MessageID: id, Chat: telegram.Chat{ID: chatID}, Text: text}
 	select {
-	case f.delivered <- sentMessage{ID: id, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text, Buttons: keyboard}:
+	case f.delivered <- sentMessage{ID: id, ThreadID: threadID, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text, Buttons: keyboard}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -91,6 +91,27 @@ func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, repl
 		return []telegram.Message{message}, errors.New("fixture delivery failure")
 	}
 	return []telegram.Message{message}, nil
+}
+
+func (f *fakeTelegram) GetMe(context.Context) (telegram.BotInfo, error) { return f.info, nil }
+func (f *fakeTelegram) CreateTopic(ctx context.Context, chat int64, name string) (int64, error) {
+	f.created = append(f.created, name)
+	return int64(100 + len(f.created)), f.createErr
+}
+func (f *fakeTelegram) SendToThread(ctx context.Context, chat int64, text string, reply, thread int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
+	return f.send(ctx, chat, text, reply, thread, keyboard)
+}
+func (f *fakeTelegram) React(ctx context.Context, chat, message int64) error {
+	f.reactions <- message
+	return f.reactionErr
+}
+func (f *fakeTelegram) Pin(ctx context.Context, chat, message int64) error {
+	f.pins <- message
+	return nil
+}
+func (f *fakeTelegram) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]telegram.InlineKeyboardButton) error {
+	f.edits <- sentMessage{ChatID: chat, ID: message, Text: text, Buttons: keyboard}
+	return nil
 }
 
 func (f *fakeTelegram) AnswerCallbackQuery(ctx context.Context, id, text string) error {
@@ -205,6 +226,9 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 		dirs[name] = t.TempDir()
 	}
 	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), failText: failText}
+	tg.reactions = make(chan int64, 100)
+	tg.edits = make(chan sentMessage, 100)
+	tg.pins = make(chan int64, 100)
 	tg.nextID.Store(1000)
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
@@ -935,8 +959,8 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 	}{
 		{name: "default", text: "task", routing: both, project: "a", prompt: "task"},
 		{name: "reply beats prefix", text: "Cake: task", replyTo: 900, routing: both, project: "b", prompt: "Cake: task"},
-		{name: "unknown reply", text: "task", replyTo: 901, routing: both, project: "a", prompt: "task"},
-		{name: "removed reply project", text: "task", replyTo: 902, routing: both, project: "a", prompt: "task"},
+		{name: "unknown reply", text: "task", replyTo: 901, routing: both, project: "", prompt: "task"},
+		{name: "removed reply project", text: "task", replyTo: 902, routing: both, project: "", prompt: "task"},
 		{name: "prefix case insensitive", text: "cake: fix tests", routing: both, project: "Cake", prompt: "fix tests"},
 		{name: "prefix exact", text: "Cake:fix tests", routing: both, project: "Cake", prompt: "fix tests"},
 		{name: "prefix empty prompt", text: "cake:", routing: both, project: "Cake", prompt: ""},
@@ -951,10 +975,30 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 			if tc.replyTo != 0 {
 				m.ReplyToMessage = &telegram.Message{MessageID: tc.replyTo}
 			}
-			project, prompt := routeMessage(m, d, projects, tc.routing)
-			if project != tc.project || prompt != tc.prompt {
-				t.Fatalf("route = %q %q, want %q %q", project, prompt, tc.project, tc.prompt)
+			d.Lanes = map[string]*state.Lane{}
+			for _, n := range projects {
+				d.Lanes[n] = &state.Lane{}
 			}
+			svc := Bridge{Store: &state.Store{Data: *d}, Config: config.Config{Routing: tc.routing, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
+			data := &svc.Store.Data
+			svc.routeInput(telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text)
+			if tc.project == "" {
+				if len(data.Choices) != 1 {
+					t.Fatal("missing destination choice")
+				}
+				return
+			}
+			lane := data.Lanes[tc.project]
+			if tc.prompt == "" {
+				if len(lane.Pending) != 0 {
+					t.Fatal("empty task accepted")
+				}
+				return
+			}
+			if len(lane.Pending) != 1 || lane.Pending[0].Prompt != tc.prompt || data.DefaultLane != "a" {
+				t.Fatalf("wrong route: %+v", data.Lanes)
+			}
+
 		})
 	}
 	if d.DefaultLane != "a" {
@@ -1049,19 +1093,21 @@ func TestReplyRoutingUsesRecordedProject(t *testing.T) {
 	}
 }
 
-func TestReplyToUnknownMessageFallsBackToDefault(t *testing.T) {
+func TestUnresolvedReplyWaitsForDestination(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
-	h.tg.updates <- []telegram.Update{replyUpdate(1, 999, "fallback")}
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 999, "keep this task")}
+	picker := h.delivered(t, "Select a destination")
+	assertNoCalls(t, h)
+	button := buttonData(t, picker, "Send to b")
+	h.tg.updates <- []telegram.Update{callbackUpdate(2, picker.ID, button), callbackUpdate(3, picker.ID, button)}
 	c := receive(t, h.r.calls)
-	if c.prompt != "fallback" || c.dir != h.dirs["a"] {
-		t.Fatalf("call = %+v, want default project a", c)
+	if c.dir != h.dirs["b"] || c.prompt != "keep this task" {
+		t.Fatal(c)
 	}
-	c.finish <- runner.Result{Text: "a done"}
-	h.sent(t, "a done")
+	c.finish <- runner.Result{Text: "done"}
+	h.sent(t, "b · done")
 	h.stop(t)
-	if h.err != nil {
-		t.Fatal(h.err)
-	}
+	assertNoCalls(t, h)
 }
 
 func TestAliasPrefixRoutesOneMessageAndStripsPrefix(t *testing.T) {
@@ -1238,7 +1284,7 @@ func TestStopCommandsFollowReplyRouting(t *testing.T) {
 
 	// /stop replying to a cake-repl result stops only that project.
 	h.tg.updates <- []telegram.Update{replyUpdate(4, 900, "/stop")}
-	h.sent(t, "cake-repl · Cancellation requested; queued messages were cleared.")
+	h.sent(t, "cake-repl · Cancellation requested. Cleared")
 	waitClosed(t, repl.canceled)
 	cake := receive(t, h.r.calls)
 	if cake.prompt != "cake work" || cake.dir != h.dirs["cake"] {
@@ -1255,7 +1301,7 @@ func TestStopCommandsFollowReplyRouting(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(5, "cake-repl: repl again")}
 	h.sent(t, "cake-repl · Task queued.")
 	h.tg.updates <- []telegram.Update{replyUpdate(6, 901, "/cancel")}
-	h.sent(t, "cake · Cancellation requested; queued messages were cleared.")
+	h.sent(t, "cake · Cancellation requested. Cleared")
 	waitClosed(t, cake.canceled)
 	replAgain := receive(t, h.r.calls)
 	if replAgain.prompt != "repl again" || replAgain.dir != h.dirs["cake-repl"] {
@@ -1287,7 +1333,7 @@ func TestBareStopScopesToCurrentProject(t *testing.T) {
 	// The default project is cake. A bare /stop clears cake's queue and leaves
 	// the running cake-repl turn alone.
 	h.tg.updates <- []telegram.Update{update(3, "/stop")}
-	h.sent(t, "cake · No active task. Its queue was cleared.")
+	h.sent(t, "cake · No active task. Cleared")
 	select {
 	case <-repl.canceled:
 		t.Fatal("bare /stop canceled the non-current project")
@@ -1316,7 +1362,7 @@ func TestCommandReplyToRemovedProjectAsksForDestination(t *testing.T) {
 	}, "", nil, nil)
 
 	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/stop")}
-	h.sent(t, "This reply is linked to a project that is no longer configured.")
+	h.sent(t, "This reply’s project could not be resolved.")
 	assertNoCalls(t, h)
 	for _, name := range []string{"cake", "cake-repl"} {
 		if lane := h.b.Store.Data.Lanes[name]; lane == nil || lane.Active != nil || len(lane.Pending) != 0 {
@@ -1511,7 +1557,7 @@ func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
 	// /cancel drops pending work and unholds, but the cleared session must
 	// make the next task start fresh instead of resuming the rejected ID.
 	h.tg.updates <- []telegram.Update{update(3, "/cancel p")}
-	h.sent(t, "No active task. Its queue was cleared.")
+	h.sent(t, "No active task. Cleared")
 	h.tg.updates <- []telegram.Update{update(4, "p3")}
 	p3 := receive(t, h.r.calls)
 	if p3.id != "" || p3.prompt != "p3" {
@@ -1574,7 +1620,7 @@ func TestOtherInputErrorKeepsSavedSession(t *testing.T) {
 	}
 
 	h.tg.updates <- []telegram.Update{update(2, "/cancel p")}
-	h.sent(t, "No active task. Its queue was cleared.")
+	h.sent(t, "No active task. Cleared")
 	h.tg.updates <- []telegram.Update{update(3, "p2")}
 	p2 := receive(t, h.r.calls)
 	if p2.id != "saved" || p2.prompt != "p2" {
@@ -1602,7 +1648,7 @@ func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(4, "/queue")}
 	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
 	h.tg.updates <- []telegram.Update{update(5, "/cancel p")}
-	h.sent(t, "No active task. Its queue was cleared.")
+	h.sent(t, "No active task. Cleared")
 	h.tg.updates <- []telegram.Update{update(6, "/queue")}
 	h.sentAll(t, "p: ready")
 	h.tg.updates <- []telegram.Update{update(7, "p3")}
@@ -1625,7 +1671,7 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(4, "/project b"), update(5, "b1")}
 	h.sent(t, "b · Task queued.")
 	h.tg.updates <- []telegram.Update{update(6, "/cancel b")}
-	h.sent(t, "b · No active task. Its queue was cleared.")
+	h.sent(t, "b · No active task. Cleared")
 	h.tg.updates <- []telegram.Update{update(7, "/queue")}
 	h.sentAll(t, "Current project: b", "a: working, 1 waiting, next: a2", "b: ready")
 	assertNoCalls(t, h)

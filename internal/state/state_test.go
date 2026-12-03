@@ -315,3 +315,30 @@ func TestRejectSymlinks(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenPreTopicLaneState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	// Previous release, including a picker that had not yet reached Telegram.
+	const previous = `{
+  "offset":91,"default_lane":"repl","sessions":{"cake":"session-a","repl":"session-b"},
+  "lanes":{"cake":{"pending":[{"update_ids":[90],"source_message_ids":[3],"chat_id":7,"project":"cake","prompt":"queued","reply_to_message_id":3}]},"repl":{}},
+  "outbox":[{"chat_id":7,"text":"Choose","buttons":[[{"text":"cake","callback_data":"project:cake"}]]}],
+  "failed_replies":[{"chat_id":7,"text":"saved output","project":"repl","reply_to_message_id":2}]
+ }`
+	if err := os.WriteFile(path, []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	d := &store.Data
+	if err = MigrateLanes(d, []string{"cake", "repl"}, "cake"); err != nil {
+		t.Fatal(err)
+	}
+	job := d.Lanes["cake"].Pending[0]
+	if d.Offset != 91 || d.DefaultLane != "repl" || d.Sessions["repl"] != "session-b" || job.Prompt != "queued" || job.ThreadID != 0 || d.Outbox[0].Buttons[0][0].CallbackData != "project:cake" || d.FailedReplies[0].Text != "saved output" {
+		t.Fatalf("incomplete migration: %+v", d)
+	}
+}

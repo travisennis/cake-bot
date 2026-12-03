@@ -83,3 +83,22 @@ bound to a hash of the lanes, queues, and active turns shown, so changed work,
 a second tap, a newer request, or a restart invalidates the old buttons. This
 adds no stored-state field and does not change single-project `/stop`
 behavior. See `docs/multi-project-ux-plan.md`.
+
+## Project topics and unresolved destinations
+
+In the shared chat, an expired or removed project binding opens a durable
+destination choice for the original task or control. Explicit aliases prefer
+an exact match, followed by a unique case-insensitive match. The bridge saves
+the choice with the polling offset and consumes it alongside the selected
+operation. Stop choices check the displayed work again at tap time.
+
+With `routing.topics` set to `auto` and Telegram topic support available,
+a bound topic owns its project controls and conversation. For multiple
+projects, General opens a destination picker for ordinary text. This updates
+the General default in ADR-002. Each accepted job and queued reply records
+its destination thread. An explicit owner `/bind` repairs a lost creation
+response or a deleted topic. Creation intent survives a restart.
+
+The shared chat pins its current selection. Every accepted source gets a
+receipt and a coalesced burst shares an editable queue update. Withdrawal and
+recovery buttons apply to the displayed pending work and expire on restart.
