@@ -133,20 +133,22 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 | Ordinary text | Route to a project lane and queue a task; consecutive queued tasks run as one cake turn |
 | `/project` | Show the default project and configured aliases |
 | `/project cake` | Set the default project; queued work is unchanged |
-| `/new` | Queue a fresh conversation in the default lane after its pending work |
+| `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
 | `/new cake` | Queue a fresh conversation in the named lane after its pending work |
 | `/status` | Show every lane's active, compacting, held, or pending state and failed/uncertain replies |
 | `/queue` | Show pending counts and the next job for every lane |
-| `/continue` | Release the default lane if held and run its pending messages |
-| `/continue cake` | Release the named lane if held |
-| `/continue all` | Release every held lane |
-| `/cancel` | Stop all active work or compaction and clear every queue |
-| `/cancel cake` | Stop the named lane and clear its queue |
-| `/cancel all` | Explicit alias for the global `/cancel` |
+| `/resume` | Release the replied-to project, or the default lane, if held and run its pending messages |
+| `/resume cake` | Release the named lane if held |
+| `/resume all` | Release every held lane |
+| `/continue` | Compatibility alias for `/resume` |
+| `/stop` | Stop the replied-to project, or the default lane, and clear its queue |
+| `/stop cake` | Stop the named lane and clear its queue |
+| `/stop all` | Stop every lane and clear every queue |
+| `/cancel` | Compatibility alias for `/stop` |
 | `/retry` | Resend failed/uncertain replies; may duplicate a message already delivered |
 | `/help` | Show commands |
 
-Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
+Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. That applies to ordinary text and to project controls such as `/new`, `/resume`, and `/stop`; an explicit project argument wins over the reply. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
 
 Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows lane state; `/queue` shows the next job per lane. Every non-empty assistant message cake streams is delivered as its own reply as the turn runs; the final `task_complete` text is not sent again when it matches the last delivered message.
 
@@ -154,7 +156,7 @@ While a lane is busy, consecutive task messages coalesce when the lane frees up.
 
 An edit to a message that is still waiting replaces that queued part. An edit to a message whose turn is already active is queued as a new task. A burst's first reply is threaded to its last source message and says how many messages it handled.
 
-A failed turn holds its lane and keeps pending follow-ups. While a lane is held, new tasks and `/new` for it are refused. `/continue` releases the lane and runs its pending messages without retrying the failed turn; `/cancel` drops them instead. If cake rejects a resume because the saved session's project context changed, the bridge clears that lane's saved session before holding it. The next continued or new task then starts a fresh conversation instead of failing on the same stale session. After a restart, an interrupted active turn is reported and its lane is held; the active turn is never automatically rerun. Completed file changes remain. `/retry` resends only failed or uncertain Telegram replies, not cake work. Cancellation does not undo completed changes.
+A failed turn holds its lane and keeps pending follow-ups. While a lane is held, new tasks and `/new` for it are refused. `/resume` releases the lane and runs its pending messages without retrying the failed turn; `/stop` drops them instead. `/continue` and `/cancel` remain aliases for those commands. If cake rejects a resume because the saved session's project context changed, the bridge clears that lane's saved session before holding it. The next continued or new task then starts a fresh conversation instead of failing on the same stale session. After a restart, an interrupted active turn is reported and its lane is held; the active turn is never automatically rerun. Completed file changes remain. `/retry` resends only failed or uncertain Telegram replies, not cake work. Cancellation does not undo completed changes.
 
 Only messages from the configured numeric owner ID in that owner's private chat are accepted. Telegram bot chats pass through Telegram; consider that when sending project contents or results. Attachments, images, voice input, group chats, and approval buttons are not supported.
 
@@ -198,7 +200,7 @@ Compaction is serialized with turns. The turn's replies are queued as they
 are produced, so they deliver while compaction runs, but the bridge does not
 start that lane's next cake process or `/new` until the compactor settles.
 Other project lanes can continue. `/status` shows the lane as `compacting`;
-`/cancel` stops the compactor and clears queued follow-ups. A successful
+`/stop` stops the compactor and clears queued follow-ups. A successful
 compaction produces one line with the estimated before/after token counts. A
 no-op is silent. A failure produces a warning and leaves the conversation
 unchanged; the turn itself still succeeds.
@@ -286,11 +288,11 @@ the marker alone does not instruct the model or restrict tools.
 
 State uses private files, atomic writes with fsync, and a process-lifetime advisory lock. A second bridge using the same state file fails immediately. Use only one listener per bot token; Telegram polling conflicts if another instance is already polling or a webhook is configured.
 
-Incoming update offsets and queued tasks are persisted together before polling acknowledges them. The active task is persisted before launch, and its session ID is saved when cake reports it. State records every project lane and its pending jobs. After a restart, an interrupted active task is reported, its lane is held, and its pending follow-ups are retained for `/continue` or `/cancel`; the active task is **never automatically rerun**. If no active task was interrupted, pending lane work resumes. Already completed file changes remain. A hard kill of the bridge can leave its cake process alive; inspect local processes/work before restarting work in that case. Graceful shutdown waits for process cleanup.
+Incoming update offsets and queued tasks are persisted together before polling acknowledges them. The active task is persisted before launch, and its session ID is saved when cake reports it. State records every project lane and its pending jobs. After a restart, an interrupted active task is reported, its lane is held, and its pending follow-ups are retained for `/resume` or `/stop`; the active task is **never automatically rerun**. If no active task was interrupted, pending lane work resumes. Already completed file changes remain. A hard kill of the bridge can leave its cake process alive; inspect local processes/work before restarting work in that case. Graceful shutdown waits for process cleanup.
 
 Replies are plain text, split into individually persisted chunks of at most 4096 UTF-16 units. Each assistant message is added to the durable outbox before cake continues, so a restart can still deliver messages the turn already produced. Telegram rate-limit responses get bounded retries. Other failures or a crash during a send retain the chunk as failed/uncertain; `/status` shows the count and `/retry` explicitly resends it. Exactly-once delivery cannot be guaranteed after an ambiguous network failure, so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A permanently rejected chunk also stays available for explicit retry; inspect the local state/logs when necessary.
 
-Ordinary pending lane work resumes after a restart if no task was interrupted and no lane was already held. A held lane waits for `/continue`; `/cancel` drops its queue instead. Keep the private state file: deleting it loses conversation bindings, lane queues, and deduplication progress. Corrupt state fails closed. Telegram only retains unreceived updates for up to 24 hours. [Bot API](https://core.telegram.org/bots/api#getting-updates)
+Ordinary pending lane work resumes after a restart if no task was interrupted and no lane was already held. A held lane waits for `/resume`; `/stop` drops its queue instead. Keep the private state file: deleting it loses conversation bindings, lane queues, and deduplication progress. Corrupt state fails closed. Telegram only retains unreceived updates for up to 24 hours. [Bot API](https://core.telegram.org/bots/api#getting-updates)
 
 The adapter forwards every non-empty assistant `message` record from stream-json and does not forward reasoning or tool logs. It uses final `task_complete` output for the turn outcome and does not repeat text that was already delivered as the last assistant message. Event size is capped at 64 MiB, so unusually large stream events (such as embedded images) stop the run with an error. Cake's execution failures are checked in its final event even when its process exits zero. No new approval mechanism is introduced: cake's existing tool and sandbox policies remain in effect.
 
@@ -300,7 +302,7 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 just check
 ```
 
-Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, project lanes, coalescing and edited messages, queue/continue/cancel behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
 
 `just check` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

@@ -1,0 +1,71 @@
+---
+status: accepted
+date: 2026-12-03
+decision-makers: Travis Ennis
+---
+# Route project controls by reply and scope stop to one project
+
+## Context and Problem Statement
+
+ADR-002 assigned bare `/cancel` global scope and made `/project`, `/new`, and
+`/continue` default-lane controls. The command switch ran before reply and
+prefix routing, so a command replying to a result from another project still
+acted on the current project, while bare `/cancel` acted on every project.
+The multi-project UX plan makes project controls symmetric with task routing
+so a person can follow and stop work from the project they are looking at.
+
+## Decision Drivers
+
+- A recognized reply must mean the same project for tasks and controls.
+- An explicit project argument must stay authoritative.
+- Preserve the compatibility aliases and the durable lane model.
+- Keep one project's cancellation from silently stopping another.
+- Keep global cancellation available, but explicit.
+- No model call and no stored-state schema change.
+
+## Decision Outcome
+
+Slash commands that act on a project resolve their target in this order:
+
+1. A valid explicit project argument.
+2. A reply to a bridge message recorded for a project, when `routing.reply`
+   is enabled.
+3. The current project.
+
+`/new` uses this resolution before its pending-work barrier. `/resume` and its
+alias `/continue` release the resolved project's held lane. `/stop` and its
+alias `/cancel` stop the resolved project's active or compacting work and clear
+its queue. Bare `/stop` and `/cancel` therefore act on one project, not every
+lane. `/resume all` and `/stop all` remain the explicit global forms, and
+`/cancel all` remains an alias for `/stop all`. A reply recorded for a project
+that is no longer configured is unresolved: the command preserves its input
+and asks for an explicit project instead of acting on another lane.
+
+Help and user-facing failure text use `/resume` and `/stop` as the primary
+names and list `/continue` and `/cancel` as compatibility aliases.
+
+In the shared private chat, unbound messages and commands continue to use the
+current project. When topic mode is implemented, a bound topic will select its
+project before these rules. Topic mode, the project picker, and General's
+multi-project status view remain under the multi-project UX plan; this
+decision records the command scope that does not depend on them.
+
+## Consequences
+
+- Replying `/stop` to a project's result stops that project, even when another
+  project is current.
+- Bare `/cancel` no longer clears every lane. Existing users must use
+  `/stop all` or `/cancel all` for global cancellation; help and release notes
+  must explain the change.
+- Explicit project arguments and existing aliases keep working.
+- The stored-state schema, scheduler capacity, lane ordering, and cake
+  invocations are unchanged.
+
+## Verification
+
+`internal/bridge/bridge_test.go` covers two projects with `cake` current and a
+recorded `cake-repl` result: reply-routed `/new`, `/resume` with `/continue`,
+`/stop` with `/cancel`, bare `/stop` scoped to the current project, explicit
+argument precedence, the `routing.reply` setting, a reply to a removed
+project, and untouched sessions, queues, and running jobs in the other
+project.

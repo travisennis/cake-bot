@@ -334,8 +334,8 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 		"/new [project]",
 		"/status — every project lane",
 		"/queue — pending counts and next job per lane",
-		"/continue [project|all]",
-		"/cancel [project|all]",
+		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
+		"/stop [project|all] — stop lanes and clear queues (alias /cancel)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
@@ -886,6 +886,272 @@ func TestRoutingCanBeDisabled(t *testing.T) {
 	}
 }
 
+func TestNewCommandFollowsReplyRouting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.Sessions["cake"] = "cake-session"
+		d.Sessions["cake-repl"] = "repl-session"
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "cake-repl"}}
+	}, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{update(1, "cake work")}
+	cake := receive(t, h.r.calls)
+	if cake.dir != h.dirs["cake"] || cake.id != "cake-session" {
+		t.Fatalf("cake run = %+v", cake)
+	}
+
+	// A reply to a recorded cake-repl result retargets /new even though cake is
+	// the current project.
+	h.tg.updates <- []telegram.Update{replyUpdate(2, 900, "/new")}
+	h.sent(t, "Started a fresh conversation in cake-repl.")
+	if _, ok := h.b.Store.Data.Sessions["cake-repl"]; ok {
+		t.Fatal("reply-routed /new kept the cake-repl session")
+	}
+	if got := h.b.Store.Data.Sessions["cake"]; got != "cake-session" {
+		t.Fatalf("cake session = %q, want untouched", got)
+	}
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Active == nil || lane.Active.Prompt != "cake work" {
+		t.Fatalf("cake lane = %#v, want the active turn untouched", lane)
+	}
+	if lane := h.b.Store.Data.Lanes["cake-repl"]; lane == nil || lane.Active != nil || len(lane.Pending) != 0 {
+		t.Fatalf("cake-repl lane = %#v, want idle", lane)
+	}
+
+	// Without a reply, /new still uses the current project and queues behind
+	// its active turn.
+	h.tg.updates <- []telegram.Update{update(3, "/new")}
+	h.sent(t, "Queued /new for cake after its pending work.")
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || len(lane.Pending) != 1 || lane.Pending[0].Kind != state.JobNew {
+		t.Fatalf("cake lane queue = %#v, want one queued /new", lane)
+	}
+
+	cake.finish <- runner.Result{SessionID: "cake-session", Text: "cake done"}
+	h.sent(t, "Started a fresh conversation in cake.")
+	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
+		t.Fatal("default-routed /new kept the cake session")
+	}
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if h.b.Store.Data.DefaultLane != "cake" {
+		t.Fatalf("default lane changed to %q", h.b.Store.Data.DefaultLane)
+	}
+}
+
+func TestResumeCommandsFollowReplyRouting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{
+			{MessageID: 900, Project: "cake-repl"},
+			{MessageID: 901, Project: "cake"},
+		}
+		d.Lanes = map[string]*state.Lane{
+			"cake": {
+				Held:    true,
+				Pending: []state.Job{{UpdateIDs: []int64{10}, ChatID: testOwner, Project: "cake", Prompt: "cake pending"}},
+			},
+			"cake-repl": {
+				Held:    true,
+				Pending: []state.Job{{UpdateIDs: []int64{11}, ChatID: testOwner, Project: "cake-repl", Prompt: "repl pending"}},
+			},
+		}
+	}, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/resume")}
+	h.sent(t, "Project cake-repl resumed. Its pending messages will run now.")
+	repl := receive(t, h.r.calls)
+	if repl.prompt != "repl pending" || repl.dir != h.dirs["cake-repl"] {
+		t.Fatalf("repl run = %+v", repl)
+	}
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || !lane.Held {
+		t.Fatalf("cake lane = %#v, want still held", lane)
+	}
+	if lane := h.b.Store.Data.Lanes["cake-repl"]; lane == nil || lane.Held || lane.Active == nil || len(lane.Pending) != 0 {
+		t.Fatalf("cake-repl lane = %#v, want resumed and running", lane)
+	}
+	assertNoCalls(t, h)
+
+	// /continue is the compatibility alias and follows the same reply routing.
+	h.tg.updates <- []telegram.Update{replyUpdate(2, 901, "/continue")}
+	h.sent(t, "Project cake resumed. Its pending messages will run now.")
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Held || len(lane.Pending) != 1 {
+		t.Fatalf("cake lane after /continue = %#v, want released and queued", lane)
+	}
+	assertNoCalls(t, h)
+
+	repl.finish <- runner.Result{Text: "repl done"}
+	h.sent(t, "repl done")
+	cake := receive(t, h.r.calls)
+	if cake.prompt != "cake pending" || cake.dir != h.dirs["cake"] {
+		t.Fatalf("cake run = %+v", cake)
+	}
+	cake.finish <- runner.Result{Text: "cake done"}
+	h.sent(t, "cake done")
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStopCommandsFollowReplyRouting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{
+			{MessageID: 900, Project: "cake-repl"},
+			{MessageID: 901, Project: "cake"},
+		}
+	}, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{update(1, "cake-repl: repl work")}
+	repl := receive(t, h.r.calls)
+	if repl.dir != h.dirs["cake-repl"] || repl.prompt != "repl work" {
+		t.Fatalf("repl run = %+v", repl)
+	}
+	h.tg.updates <- []telegram.Update{update(2, "cake-repl: repl follow-up")}
+	h.sent(t, "Queued for cake-repl.")
+	h.tg.updates <- []telegram.Update{update(3, "cake work")}
+	h.sent(t, "Queued for cake.")
+
+	// /stop replying to a cake-repl result stops only that project.
+	h.tg.updates <- []telegram.Update{replyUpdate(4, 900, "/stop")}
+	h.sent(t, "Cancellation requested for cake-repl")
+	waitClosed(t, repl.canceled)
+	cake := receive(t, h.r.calls)
+	if cake.prompt != "cake work" || cake.dir != h.dirs["cake"] {
+		t.Fatalf("cake run = %+v", cake)
+	}
+	if lane := h.b.Store.Data.Lanes["cake-repl"]; lane == nil || lane.Active != nil || len(lane.Pending) != 0 || lane.Held {
+		t.Fatalf("cake-repl lane = %#v, want stopped and cleared", lane)
+	}
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Active == nil || lane.Active.Prompt != "cake work" {
+		t.Fatalf("cake lane = %#v, want running untouched", lane)
+	}
+
+	// /cancel is the compatibility alias and follows the same reply routing.
+	h.tg.updates <- []telegram.Update{update(5, "cake-repl: repl again")}
+	h.sent(t, "Queued for cake-repl.")
+	h.tg.updates <- []telegram.Update{replyUpdate(6, 901, "/cancel")}
+	h.sent(t, "Cancellation requested for cake")
+	waitClosed(t, cake.canceled)
+	replAgain := receive(t, h.r.calls)
+	if replAgain.prompt != "repl again" || replAgain.dir != h.dirs["cake-repl"] {
+		t.Fatalf("repl again run = %+v", replAgain)
+	}
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Active != nil || len(lane.Pending) != 0 {
+		t.Fatalf("cake lane = %#v, want stopped and cleared", lane)
+	}
+	replAgain.finish <- runner.Result{Text: "repl again done"}
+	h.sent(t, "repl again done")
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestBareStopScopesToCurrentProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, nil, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{update(1, "cake-repl: repl work")}
+	repl := receive(t, h.r.calls)
+	if repl.prompt != "repl work" || repl.dir != h.dirs["cake-repl"] {
+		t.Fatalf("repl run = %+v", repl)
+	}
+	h.tg.updates <- []telegram.Update{update(2, "cake work")}
+	h.sent(t, "Queued for cake.")
+
+	// The default project is cake. A bare /stop clears cake's queue and leaves
+	// the running cake-repl turn alone.
+	h.tg.updates <- []telegram.Update{update(3, "/stop")}
+	h.sent(t, "No active task in cake. Its queue was cleared.")
+	select {
+	case <-repl.canceled:
+		t.Fatal("bare /stop canceled the non-current project")
+	default:
+	}
+	if lane := h.b.Store.Data.Lanes["cake-repl"]; lane == nil || lane.Active == nil {
+		t.Fatalf("cake-repl lane = %#v, want still running", lane)
+	}
+	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || len(lane.Pending) != 0 {
+		t.Fatalf("cake lane = %#v, want cleared", lane)
+	}
+
+	repl.finish <- runner.Result{Text: "repl done"}
+	h.sent(t, "repl done")
+	assertNoCalls(t, h)
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCommandReplyToRemovedProjectAsksForDestination(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "gone"}}
+	}, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/stop")}
+	h.sent(t, "This reply is linked to a project that is no longer configured.")
+	assertNoCalls(t, h)
+	for _, name := range []string{"cake", "cake-repl"} {
+		if lane := h.b.Store.Data.Lanes[name]; lane == nil || lane.Active != nil || len(lane.Pending) != 0 {
+			t.Fatalf("lane %s = %#v, want untouched", name, lane)
+		}
+	}
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestCommandReplyRoutingHonorsRoutingSetting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.Sessions["cake"] = "cake-session"
+		d.Sessions["cake-repl"] = "repl-session"
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "cake-repl"}}
+	}, "", nil, func(b *Bridge) {
+		b.Config.Routing = config.Routing{Reply: false, Prefix: true}
+	})
+
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/new")}
+	h.sent(t, "Started a fresh conversation in cake.")
+	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
+		t.Fatal("default-routed /new kept the cake session")
+	}
+	if got := h.b.Store.Data.Sessions["cake-repl"]; got != "repl-session" {
+		t.Fatalf("cake-repl session = %q, want untouched", got)
+	}
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestExplicitProjectArgumentBeatsCommandReplyRouting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.Sessions["cake"] = "cake-session"
+		d.Sessions["cake-repl"] = "repl-session"
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "cake-repl"}}
+	}, "", nil, nil)
+
+	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/new cake")}
+	h.sent(t, "Started a fresh conversation in cake.")
+	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
+		t.Fatal("explicit /new cake kept the cake session")
+	}
+	if got := h.b.Store.Data.Sessions["cake-repl"]; got != "repl-session" {
+		t.Fatalf("cake-repl session = %q, want untouched", got)
+	}
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
 func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
 		d.Sessions["a"] = "old-a"
@@ -1101,7 +1367,7 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 	default:
 	}
 
-	h.tg.updates <- []telegram.Update{update(8, "/cancel")}
+	h.tg.updates <- []telegram.Update{update(8, "/cancel all")}
 	waitClosed(t, a1.canceled)
 	h.sent(t, "Cancellation requested for all lanes")
 	h.stop(t)
@@ -1466,7 +1732,7 @@ func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(2, "p2")}
 	h.sent(t, "Queued for p.")
 	p1.finish <- runner.Result{Err: errors.New("boom")}
-	h.sent(t, "Use /continue p")
+	h.sent(t, "Use /resume p")
 	assertNoCalls(t, h)
 	if lane := h.b.Store.Data.Lanes["p"]; !lane.Held || len(lane.Pending) != 1 {
 		t.Fatalf("held lane = %#v", lane)
