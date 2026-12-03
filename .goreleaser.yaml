@@ -1,0 +1,65 @@
+version: 2
+
+project_name: cake-bot
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: cake-bot
+    main: ./cmd/cake-bot
+    binary: cake-bot
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.binaryVersion={{ .Version }}
+
+archives:
+  - id: cake-bot
+    ids:
+      - cake-bot
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+    formats:
+      - tar.gz
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^chore:"
+
+release:
+  github:
+    owner: travisennis
+    name: cake-bot
+  footer: |
+    **Install:** `brew install travisennis/tap/cake-bot`, or download the
+    archive for your OS and architecture, verify it against `checksums.txt`,
+    and place `cake-bot` on your `PATH`. Then run `cake-bot setup` to create
+    the configuration and install the background service. An existing
+    `cake-telegram` install is migrated by `cake-bot setup` or
+    `cake-bot migrate`.

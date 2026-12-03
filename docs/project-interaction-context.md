@@ -2,7 +2,7 @@
 
 A project can behave differently when cake is driven through Telegram while
 keeping its normal local CLI workflows. This approach was exercised in
-`book-agent` and confirmed working by Trav during hands-on Telegram use.
+`book-agent` and confirmed during hands-on Telegram use.
 It is opt-in: adding a project to the bridge configuration does not install
 instructions in that project.
 

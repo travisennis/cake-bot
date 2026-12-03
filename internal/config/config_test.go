@@ -127,7 +127,7 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 		t.Fatalf("example routing = %+v, want reply and prefix only", routing)
 	}
 
-	// The checked-in example uses Trav's machine paths. Load a copy with a
+	// The checked-in example uses illustrative machine paths. Load a copy with a
 	// temporary project and state path to validate the rest of the document.
 	var example Config
 	if err := json.Unmarshal(data, &example); err != nil {

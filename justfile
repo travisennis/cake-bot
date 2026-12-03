@@ -15,6 +15,18 @@ check:
     go vet ./...
     go build ./...
 
+fmt-check:
+    test -z "$(gofmt -l .)"
+
+version-check: build
+    ./bin/cake-bot -version | grep -q '^version: '
+
+release-check:
+    goreleaser check
+    goreleaser release --snapshot --clean --skip publish
+
+ci: fmt-check check version-check
+
 install:
     go build -o "{{env_var('HOME')}}/bin/cake-bot" ./cmd/cake-bot
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -21,6 +22,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/compact"
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/runner"
+	"github.com/travisennis/cake-bot/internal/setup"
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
 )
@@ -31,7 +33,28 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func run() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "setup":
+			return runSetup(os.Args[2:])
+		case "migrate":
+			return runMigrate(os.Args[2:])
+		case "service":
+			return runService(os.Args[2:])
+		case "version":
+			printVersion(os.Stdout, currentBuildVersion())
+			return nil
+		case "help", "-help", "--help":
+			printUsage(os.Stdout)
+			return nil
+		}
+	}
+	return runBridge()
+}
+
+func runBridge() error {
 	configDir, configDirErr := os.UserConfigDir()
 	defaultConfig := ""
 	if configDirErr == nil {
@@ -212,6 +235,10 @@ func validateModes(check, checkBot, discover, showConfig, version bool) error {
 	return nil
 }
 
+// binaryVersion is injected by the release build with -X. Local builds fall
+// back to Go's embedded module version and VCS metadata.
+var binaryVersion = ""
+
 type buildVersion struct {
 	Version  string
 	Revision string
@@ -221,9 +248,17 @@ type buildVersion struct {
 func currentBuildVersion() buildVersion {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return buildVersion{Version: "unknown", Revision: "unknown", Modified: "unknown"}
+		v := buildVersion{Version: "unknown", Revision: "unknown", Modified: "unknown"}
+		if binaryVersion != "" {
+			v.Version = binaryVersion
+		}
+		return v
 	}
-	return buildVersionFrom(info)
+	v := buildVersionFrom(info)
+	if binaryVersion != "" {
+		v.Version = binaryVersion
+	}
+	return v
 }
 
 func buildVersionFrom(info *debug.BuildInfo) buildVersion {
@@ -251,4 +286,262 @@ func buildVersionFrom(info *debug.BuildInfo) buildVersion {
 
 func printVersion(w io.Writer, v buildVersion) {
 	fmt.Fprintf(w, "version: %s\nrevision: %s\nmodified: %s\n", v.Version, v.Revision, v.Modified)
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage:
+  cake-bot [flags]          run the bridge
+  cake-bot setup [flags]    configure the bridge and install its service
+  cake-bot migrate [flags]  upgrade an existing cake-telegram installation
+  cake-bot service <install|uninstall|restart|status>
+  cake-bot version          print the build version
+
+Run "cake-bot -help" for bridge flags, or "cake-bot setup -help" for setup flags.`)
+}
+
+func runSetup(args []string) error {
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
+	tokenPath := fs.String("token-file", paths.TokenPath, "private bot token file")
+	ownerID := fs.Int64("owner-id", 0, "Telegram numeric user ID; discover with /start when omitted")
+	defaultProject := fs.String("default-project", "", "default project alias (first project when omitted)")
+	cakeBinary := fs.String("cake", "", "cake executable name or path (resolved with PATH)")
+	installService := fs.Bool("service", true, "install and start the background service")
+	force := fs.Bool("force", false, "rewrite an existing configuration")
+	keepOldBinary := fs.Bool("keep-old-binary", false, "keep an old cake-telegram binary after migration")
+	var projects projectFlags
+	fs.Var(&projects, "project", "project alias=path; repeat for multiple projects (defaults to the current directory)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use cake-bot setup -help")
+	}
+	paths.ConfigPath = *configPath
+	paths.TokenPath = *tokenPath
+	deps := setup.Deps{
+		Out:        os.Stdout,
+		In:         os.Stdin,
+		LookPath:   exec.LookPath,
+		Getenv:     os.Getenv,
+		Getwd:      os.Getwd,
+		Executable: stableExecutable,
+		ReadSecret: func(prompt string) (string, error) {
+			return readSecret(os.Stdin, os.Stdout, prompt)
+		},
+		Telegram: setupTelegram{out: os.Stdout},
+		Commands: setup.ExecCommands{},
+	}
+	return setup.Run(setup.Options{
+		Paths:           paths,
+		OwnerID:         *ownerID,
+		Projects:        []setup.Project(projects),
+		DefaultProject:  *defaultProject,
+		CakeBinary:      *cakeBinary,
+		Service:         *installService,
+		Force:           *force,
+		RemoveOldBinary: !*keepOldBinary,
+	}, deps)
+}
+
+func runMigrate(args []string) error {
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	dryRun := fs.Bool("dry-run", false, "show what would change without changing it")
+	keepOldBinary := fs.Bool("keep-old-binary", false, "keep the old cake-telegram executable")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use cake-bot migrate -help")
+	}
+	migrated, err := setup.Migrate(setup.MigrateOptions{
+		Paths:    paths,
+		Commands: setup.ExecCommands{},
+		Out:      os.Stdout,
+		DryRun:   *dryRun,
+	})
+	if err != nil {
+		return err
+	}
+	if migrated && !*dryRun && !*keepOldBinary {
+		if err := setup.RemoveLegacyBinaries(paths, os.Stdout); err != nil {
+			return err
+		}
+	}
+	if migrated && !*dryRun {
+		fmt.Println("Next: run cake-bot setup to install the renamed service.")
+	}
+	return nil
+}
+
+func runService(args []string) error {
+	if len(args) == 0 {
+		return errors.New("service requires install, uninstall, restart, or status")
+	}
+	action := args[0]
+	switch action {
+	case "install", "uninstall", "restart", "status":
+	default:
+		return fmt.Errorf("unknown service action %q; use install, uninstall, restart, or status", action)
+	}
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("service "+action, flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
+	tokenPath := fs.String("token-file", paths.TokenPath, "private bot token file")
+	if err := fs.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use cake-bot service -help")
+	}
+	paths.ConfigPath = *configPath
+	paths.TokenPath = *tokenPath
+	service := setup.Service{
+		Paths:    paths,
+		Commands: setup.ExecCommands{},
+		Out:      os.Stdout,
+		PATH:     os.Getenv("PATH"),
+		UID:      os.Getuid(),
+	}
+	switch action {
+	case "install":
+		binary, err := stableExecutable()
+		if err != nil {
+			return err
+		}
+		return service.Install(binary, paths.ConfigPath, paths.TokenPath)
+	case "uninstall":
+		return service.Uninstall()
+	case "restart":
+		return service.Restart()
+	default:
+		out, err := service.Status()
+		if len(out) > 0 {
+			os.Stdout.Write(out)
+			if out[len(out)-1] != '\n' {
+				fmt.Println()
+			}
+		}
+		return err
+	}
+}
+
+type projectFlags []setup.Project
+
+func (p *projectFlags) String() string {
+	parts := make([]string, 0, len(*p))
+	for _, project := range *p {
+		parts = append(parts, project.Alias+"="+project.Path)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (p *projectFlags) Set(value string) error {
+	alias, path := "", value
+	if i := strings.Index(value, "="); i >= 0 {
+		alias, path = value[:i], value[i+1:]
+	}
+	if strings.TrimSpace(path) == "" {
+		return errors.New("project must be alias=path or path")
+	}
+	*p = append(*p, setup.Project{Alias: strings.TrimSpace(alias), Path: path})
+	return nil
+}
+
+type setupTelegram struct {
+	out io.Writer
+}
+
+func (s setupTelegram) VerifyToken(token string) (telegram.BotInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return telegram.New(token).GetMe(ctx)
+}
+
+func (s setupTelegram) DiscoverOwner(token string) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	client := telegram.New(token)
+	seen := make(map[int64]bool)
+	for {
+		updates, err := client.GetUpdates(ctx, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, errors.New("no private /start message received before the timeout; rerun with -owner-id")
+			}
+			return 0, err
+		}
+		for _, update := range updates {
+			if update.Message != nil && update.Message.From != nil && update.Message.Chat.Type == "private" {
+				seen[update.Message.From.ID] = true
+			}
+		}
+		switch len(seen) {
+		case 1:
+			for id := range seen {
+				return id, nil
+			}
+		case 2:
+			ids := make([]int64, 0, len(seen))
+			for id := range seen {
+				ids = append(ids, id)
+			}
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			return 0, fmt.Errorf("multiple private senders found (%v); rerun with -owner-id", ids)
+		}
+	}
+}
+
+func stableExecutable() (string, error) {
+	arg := os.Args[0]
+	if strings.ContainsRune(arg, os.PathSeparator) {
+		return filepath.Abs(arg)
+	}
+	return exec.LookPath(arg)
+}
+
+func readSecret(in io.Reader, out io.Writer, prompt string) (string, error) {
+	fmt.Fprint(out, prompt)
+	if file, ok := in.(*os.File); ok {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			off := exec.Command("stty", "-echo")
+			off.Stdin = file
+			if err := off.Run(); err == nil {
+				defer func() {
+					on := exec.Command("stty", "echo")
+					on.Stdin = file
+					_ = on.Run()
+				}()
+			}
+		}
+	}
+	line, err := bufio.NewReader(in).ReadString('\n')
+	fmt.Fprintln(out)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }

@@ -138,3 +138,30 @@ func TestPrintVersion(t *testing.T) {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestInjectedBinaryVersionWins(t *testing.T) {
+	old := binaryVersion
+	binaryVersion = "0.1.0"
+	defer func() { binaryVersion = old }()
+	if got := currentBuildVersion().Version; got != "0.1.0" {
+		t.Fatalf("version = %q, want 0.1.0", got)
+	}
+}
+
+func TestProjectFlags(t *testing.T) {
+	var projects projectFlags
+	for _, value := range []string{"cake=/tmp/cake", "/tmp/other"} {
+		if err := projects.Set(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(projects) != 2 || projects[0].Alias != "cake" || projects[0].Path != "/tmp/cake" || projects[1].Alias != "" {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if projects.String() != "cake=/tmp/cake,=/tmp/other" {
+		t.Fatalf("string = %q", projects.String())
+	}
+	if err := projects.Set("cake="); err == nil {
+		t.Fatal("expected an empty path error")
+	}
+}

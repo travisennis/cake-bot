@@ -1,0 +1,381 @@
+package setup
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/telegram"
+)
+
+// Project is one alias and directory written to the configuration.
+type Project struct {
+	Alias string
+	Path  string
+}
+
+// Telegram is the setup-only Telegram surface. Tests substitute fakes.
+type Telegram interface {
+	VerifyToken(token string) (telegram.BotInfo, error)
+	DiscoverOwner(token string) (int64, error)
+}
+
+// Options are the user's setup choices.
+type Options struct {
+	Paths           Paths
+	OwnerID         int64
+	Projects        []Project
+	DefaultProject  string
+	CakeBinary      string
+	Service         bool
+	Force           bool
+	RemoveOldBinary bool
+}
+
+// Deps supplies host and test seams.
+type Deps struct {
+	Out        io.Writer
+	In         io.Reader
+	LookPath   func(string) (string, error)
+	Getenv     func(string) string
+	Getwd      func() (string, error)
+	Executable func() (string, error)
+	ReadSecret func(prompt string) (string, error)
+	Telegram   Telegram
+	Commands   Commands
+}
+
+// Run performs first-time setup or repairs the service for an existing setup.
+// It never starts a real Telegram poll; discovery is delegated to Telegram.
+func Run(opts Options, deps Deps) error {
+	if deps.Out == nil {
+		deps.Out = io.Discard
+	}
+	if deps.In == nil {
+		deps.In = strings.NewReader("")
+	}
+	if deps.LookPath == nil {
+		deps.LookPath = exec.LookPath
+	}
+	if deps.Getenv == nil {
+		deps.Getenv = os.Getenv
+	}
+	if deps.Getwd == nil {
+		deps.Getwd = os.Getwd
+	}
+	if deps.Executable == nil {
+		deps.Executable = defaultExecutable
+	}
+	if deps.Commands == nil {
+		deps.Commands = ExecCommands{}
+	}
+	if err := os.MkdirAll(opts.Paths.ConfigDir, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(opts.Paths.ConfigDir, 0700); err != nil {
+		return err
+	}
+
+	migrated := false
+	if legacy, err := os.Stat(opts.Paths.LegacyDir); err == nil && legacy.IsDir() {
+		empty, err := dirMissingOrEmpty(opts.Paths.ConfigDir)
+		if err != nil {
+			return err
+		}
+		if empty {
+			migrated, err = Migrate(MigrateOptions{Paths: opts.Paths, Commands: deps.Commands, Out: deps.Out})
+			if err != nil {
+				return err
+			}
+		} else {
+			fmt.Fprintf(deps.Out, "Found %s but %s is not empty; leaving the old data untouched\n", opts.Paths.LegacyDir, opts.Paths.ConfigDir)
+		}
+	}
+	configExists := fileExists(opts.Paths.ConfigPath)
+	if configExists && !opts.Force {
+		cfg, err := config.Load(opts.Paths.ConfigPath)
+		if err != nil {
+			return fmt.Errorf("existing configuration is invalid: %w", err)
+		}
+		fmt.Fprintf(deps.Out, "Configuration already exists: %s\n", opts.Paths.ConfigPath)
+		fmt.Fprintf(deps.Out, "Owner %d, %d project(s), default %s\n", cfg.OwnerID, len(cfg.Projects), cfg.DefaultProject)
+		if opts.Service {
+			if err := installService(opts.Paths, deps); err != nil {
+				return err
+			}
+		}
+		if migrated && opts.RemoveOldBinary {
+			if err := RemoveLegacyBinaries(opts.Paths, deps.Out); err != nil {
+				return err
+			}
+		}
+		printNext(deps.Out, cfg, opts.Paths, opts.Service)
+		return nil
+	}
+	if deps.Telegram == nil {
+		return errors.New("setup requires Telegram verification")
+	}
+
+	token, err := obtainToken(opts.Paths.TokenPath, deps)
+	if err != nil {
+		return err
+	}
+	info, err := deps.Telegram.VerifyToken(token)
+	if err != nil {
+		return fmt.Errorf("verify bot token: %w", err)
+	}
+	if info.Username != "" {
+		fmt.Fprintf(deps.Out, "Bot: @%s\n", info.Username)
+	}
+	ownerID := opts.OwnerID
+	if ownerID <= 0 {
+		fmt.Fprintln(deps.Out, "Open your bot in Telegram and send /start.")
+		ownerID, err = deps.Telegram.DiscoverOwner(token)
+		if err != nil {
+			return err
+		}
+	}
+	if ownerID <= 0 {
+		return errors.New("owner ID was not discovered; use -owner-id")
+	}
+	projects, defaultProject, err := resolveProjects(opts, deps)
+	if err != nil {
+		return err
+	}
+	cakeBinary, err := resolveCakeBinary(opts.CakeBinary, deps)
+	if err != nil {
+		return err
+	}
+	cfg := config.Config{
+		OwnerID:        ownerID,
+		Projects:       projects,
+		DefaultProject: defaultProject,
+		CakeBinary:     cakeBinary,
+		StatePath:      opts.Paths.StatePath,
+		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
+		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
+		Compaction:     config.Compaction{Enabled: false, Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000},
+	}
+	if err := writeFileAtomic(opts.Paths.TokenPath, []byte(token), 0600); err != nil {
+		return fmt.Errorf("write bot token: %w", err)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := writeFileAtomic(opts.Paths.ConfigPath, data, 0600); err != nil {
+		return err
+	}
+	loaded, err := config.Load(opts.Paths.ConfigPath)
+	if err != nil {
+		return fmt.Errorf("validate new configuration: %w", err)
+	}
+	if opts.Service {
+		if err := installService(opts.Paths, deps); err != nil {
+			return err
+		}
+	}
+	if migrated && opts.RemoveOldBinary {
+		if err := RemoveLegacyBinaries(opts.Paths, deps.Out); err != nil {
+			return err
+		}
+	}
+	printNext(deps.Out, loaded, opts.Paths, opts.Service)
+	return nil
+}
+
+func obtainToken(path string, deps Deps) (string, error) {
+	if data, err := os.ReadFile(path); err == nil {
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return "", fmt.Errorf("token file is empty: %s", path)
+		}
+		return token, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if token := strings.TrimSpace(deps.Getenv("TELEGRAM_BOT_TOKEN")); token != "" {
+		return token, nil
+	}
+	var token string
+	var err error
+	if deps.ReadSecret != nil {
+		token, err = deps.ReadSecret("Bot token: ")
+	} else {
+		token, err = readLine(deps.In, deps.Out, "Bot token: ")
+	}
+	if err != nil {
+		return "", err
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", errors.New("bot token is required")
+	}
+	if len(token) > 4096 {
+		return "", errors.New("bot token is too large")
+	}
+	return token, nil
+}
+
+func resolveProjects(opts Options, deps Deps) (map[string]string, string, error) {
+	list := opts.Projects
+	if len(list) == 0 {
+		wd, err := deps.Getwd()
+		if err != nil {
+			return nil, "", err
+		}
+		list = []Project{{Path: wd}}
+	}
+	projects := make(map[string]string, len(list))
+	order := make([]string, 0, len(list))
+	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	for _, project := range list {
+		if strings.TrimSpace(project.Path) == "" {
+			return nil, "", errors.New("project path is empty")
+		}
+		path, err := filepath.Abs(project.Path)
+		if err != nil {
+			return nil, "", err
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, "", fmt.Errorf("project %s: %w", project.Path, err)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return nil, "", err
+		}
+		if !info.IsDir() {
+			return nil, "", fmt.Errorf("project is not a directory: %s", project.Path)
+		}
+		alias := project.Alias
+		if alias == "" {
+			alias = sanitizeAlias(filepath.Base(resolved))
+		}
+		if !valid.MatchString(alias) {
+			return nil, "", fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
+		}
+		if _, exists := projects[alias]; exists {
+			return nil, "", fmt.Errorf("duplicate project alias %q", alias)
+		}
+		projects[alias] = resolved
+		order = append(order, alias)
+	}
+	defaultProject := opts.DefaultProject
+	if defaultProject == "" {
+		defaultProject = order[0]
+	}
+	if _, ok := projects[defaultProject]; !ok {
+		return nil, "", fmt.Errorf("default project %q is not configured", defaultProject)
+	}
+	return projects, defaultProject, nil
+}
+
+func resolveCakeBinary(candidate string, deps Deps) (string, error) {
+	if strings.TrimSpace(candidate) == "" {
+		candidate = "cake"
+	}
+	path, err := deps.LookPath(candidate)
+	if err != nil {
+		return "", fmt.Errorf("cake executable %q not found; install cake or pass -cake", candidate)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return abs, nil
+}
+
+func installService(paths Paths, deps Deps) error {
+	binary, err := deps.Executable()
+	if err != nil {
+		return err
+	}
+	service := Service{
+		Paths:    paths,
+		Commands: deps.Commands,
+		Out:      deps.Out,
+		PATH:     deps.Getenv("PATH"),
+		UID:      os.Getuid(),
+	}
+	return service.Install(binary, paths.ConfigPath, paths.TokenPath)
+}
+
+func printNext(out io.Writer, cfg config.Config, paths Paths, service bool) {
+	fmt.Fprintf(out, "Config: %s\n", paths.ConfigPath)
+	fmt.Fprintf(out, "Token:  %s\n", paths.TokenPath)
+	fmt.Fprintf(out, "State:  %s\n", cfg.StatePath)
+	if service {
+		switch paths.Goos {
+		case "darwin":
+			fmt.Fprintf(out, "Service: %s\n", paths.Label)
+		case "linux":
+			fmt.Fprintln(out, "Service: cake-bot.service")
+		}
+	} else {
+		fmt.Fprintln(out, "Service: not installed (run cake-bot service install later)")
+	}
+	fmt.Fprintln(out, "Open your bot in Telegram and send /status.")
+}
+
+func sanitizeAlias(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	alias := strings.Trim(b.String(), "-")
+	if alias == "" {
+		return "project"
+	}
+	return alias
+}
+
+func readLine(in io.Reader, out io.Writer, prompt string) (string, error) {
+	fmt.Fprint(out, prompt)
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func defaultExecutable() (string, error) {
+	arg := os.Args[0]
+	if strings.ContainsRune(arg, os.PathSeparator) {
+		return filepath.Abs(arg)
+	}
+	return exec.LookPath(arg)
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func dirMissingOrEmpty(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("path is not a directory: %s", path)
+	}
+	return dirIsEmpty(path)
+}
