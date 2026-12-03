@@ -8,8 +8,10 @@ Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executa
 
 ## Install
 
-Prebuilt binaries are published on the GitHub releases page. Each `v*` release
-ships macOS and Linux archives for `amd64` and `arm64`, plus `checksums.txt`.
+Prebuilt binaries are published on the
+[GitHub releases page](https://github.com/travisennis/cake-bot/releases). Each
+`v*` release ships macOS and Linux archives for `amd64` and `arm64`, plus
+`checksums.txt`.
 
 Homebrew:
 
