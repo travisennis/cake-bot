@@ -436,6 +436,43 @@ func TestSetupUsesProjectFlagsAndOwner(t *testing.T) {
 	}
 }
 
+func TestSetupInstallsService(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	binary := filepath.Join(paths.Home, "bin", "cake-bot")
+	if err := os.MkdirAll(filepath.Dir(binary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	commands := &fakeCommands{}
+	tg := &fakeTelegram{info: telegram.BotInfo{Username: "fixture_bot"}, owner: 123}
+	var out strings.Builder
+	err := Run(Options{Paths: paths, Service: true}, Deps{
+		Out:        &out,
+		LookPath:   func(string) (string, error) { return "/usr/bin/cake", nil },
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return binary, nil },
+		ReadSecret: func(string) (string, error) { return "123:secret-token", nil },
+		Telegram:   tg,
+		Commands:   commands,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths.LaunchAgentPath()); err != nil {
+		t.Fatal(err)
+	}
+	if !commands.saw("launchctl bootstrap gui/") {
+		t.Fatalf("commands = %v", commands.calls)
+	}
+	if !strings.Contains(out.String(), "Installed launchd service") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
 func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
