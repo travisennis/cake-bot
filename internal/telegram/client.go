@@ -29,10 +29,24 @@ type Message struct {
 	MessageThreadID int64    `json:"message_thread_id,omitempty"`
 	IsTopicMessage  bool     `json:"is_topic_message,omitempty"`
 }
+type CallbackQuery struct {
+	ID      string   `json:"id"`
+	From    *User    `json:"from"`
+	Message *Message `json:"message,omitempty"`
+	Data    string   `json:"data"`
+}
+type InlineKeyboardButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data,omitempty"`
+}
+type InlineKeyboardMarkup struct {
+	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+}
 type Update struct {
-	UpdateID      int64    `json:"update_id"`
-	Message       *Message `json:"message"`
-	EditedMessage *Message `json:"edited_message,omitempty"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message"`
+	EditedMessage *Message       `json:"edited_message,omitempty"`
+	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
 }
 
 // BotInfo is the subset of getMe used by the bridge and -check-bot.
@@ -109,7 +123,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 		Offset         int64    `json:"offset"`
 		Timeout        int      `json:"timeout"`
 		AllowedUpdates []string `json:"allowed_updates"`
-	}{offset, 30, []string{"message", "edited_message"}})
+	}{offset, 30, []string{"message", "edited_message", "callback_query"}})
 	if err != nil {
 		return nil, err
 	}
@@ -137,12 +151,29 @@ func (c *Client) GetMe(ctx context.Context) (BotInfo, error) {
 // messages. replyToMessageID, when positive, threads the first and subsequent
 // chunks to that message.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]Message, error) {
+	return c.sendMessage(ctx, chatID, text, replyToMessageID, nil)
+}
+
+// SendMessageWithKeyboard is SendMessage with one inline keyboard attached to
+// the first chunk.
+func (c *Client) SendMessageWithKeyboard(ctx context.Context, chatID int64, text string, replyToMessageID int64, keyboard [][]InlineKeyboardButton) ([]Message, error) {
+	if len(keyboard) == 0 {
+		return c.SendMessage(ctx, chatID, text, replyToMessageID)
+	}
+	return c.sendMessage(ctx, chatID, text, replyToMessageID, &InlineKeyboardMarkup{InlineKeyboard: keyboard})
+}
+
+func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64, markup *InlineKeyboardMarkup) ([]Message, error) {
 	var sent []Message
-	for _, chunk := range Split(text) {
+	for i, chunk := range Split(text) {
 		for attempt := 0; ; attempt++ {
 			var reply *replyParameters
 			if replyToMessageID > 0 {
 				reply = &replyParameters{MessageID: replyToMessageID, AllowSendingWithoutReply: true}
+			}
+			var chunkMarkup *InlineKeyboardMarkup
+			if i == 0 {
+				chunkMarkup = markup
 			}
 			result, err := c.call(ctx, "sendMessage", struct {
 				ChatID             int64  `json:"chat_id"`
@@ -150,10 +181,11 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, rep
 				LinkPreviewOptions struct {
 					IsDisabled bool `json:"is_disabled"`
 				} `json:"link_preview_options"`
-				ReplyParameters *replyParameters `json:"reply_parameters,omitempty"`
+				ReplyParameters *replyParameters      `json:"reply_parameters,omitempty"`
+				ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 			}{chatID, chunk, struct {
 				IsDisabled bool `json:"is_disabled"`
-			}{true}, reply})
+			}{true}, reply, chunkMarkup})
 			if err == nil {
 				var message Message
 				if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
@@ -180,6 +212,18 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, rep
 		}
 	}
 	return sent, nil
+}
+
+// AnswerCallbackQuery stops the client-side loading state for a callback.
+func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackQueryID, text string) error {
+	if callbackQueryID == "" {
+		return errors.New("empty callback query id")
+	}
+	_, err := c.call(ctx, "answerCallbackQuery", struct {
+		CallbackQueryID string `json:"callback_query_id"`
+		Text            string `json:"text,omitempty"`
+	}{callbackQueryID, text})
+	return err
 }
 
 // Split divides text at Telegram's 4096 UTF-16 unit limit without breaking runes.

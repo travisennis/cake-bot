@@ -28,6 +28,12 @@ type sentMessage struct {
 	ChatID           int64
 	ReplyToMessageID int64
 	Text             string
+	Buttons          [][]telegram.InlineKeyboardButton
+}
+
+type answeredCallback struct {
+	ID   string
+	Text string
 }
 
 type fakeTelegram struct {
@@ -35,6 +41,7 @@ type fakeTelegram struct {
 	offsets   chan int64
 	sent      chan string
 	delivered chan sentMessage
+	answered  chan answeredCallback
 	failText  string
 	nextID    atomic.Int64
 }
@@ -53,10 +60,18 @@ func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram
 	}
 }
 func (f *fakeTelegram) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]telegram.Message, error) {
+	return f.send(ctx, chatID, text, replyToMessageID, nil)
+}
+
+func (f *fakeTelegram) SendMessageWithKeyboard(ctx context.Context, chatID int64, text string, replyToMessageID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
+	return f.send(ctx, chatID, text, replyToMessageID, keyboard)
+}
+
+func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, replyToMessageID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
 	id := f.nextID.Add(1)
 	message := telegram.Message{MessageID: id, Chat: telegram.Chat{ID: chatID}, Text: text}
 	select {
-	case f.delivered <- sentMessage{ID: id, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text}:
+	case f.delivered <- sentMessage{ID: id, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text, Buttons: keyboard}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -69,6 +84,15 @@ func (f *fakeTelegram) SendMessage(ctx context.Context, chatID int64, text strin
 		return []telegram.Message{message}, errors.New("fixture delivery failure")
 	}
 	return []telegram.Message{message}, nil
+}
+
+func (f *fakeTelegram) AnswerCallbackQuery(ctx context.Context, id, text string) error {
+	select {
+	case f.answered <- answeredCallback{ID: id, Text: text}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type runCall struct {
@@ -164,7 +188,7 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 	for _, name := range projects {
 		dirs[name] = t.TempDir()
 	}
-	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), failText: failText}
+	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), failText: failText}
 	tg.nextID.Store(1000)
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
@@ -273,6 +297,14 @@ func replyUpdate(id, replyTo int64, text string) telegram.Update {
 func editUpdate(id, messageID int64, text string) telegram.Update {
 	return telegram.Update{UpdateID: id, EditedMessage: &telegram.Message{MessageID: messageID, From: &telegram.User{ID: testOwner}, Chat: telegram.Chat{ID: testOwner, Type: "private"}, Text: text}}
 }
+func callbackUpdate(id, messageID int64, data string) telegram.Update {
+	return telegram.Update{UpdateID: id, CallbackQuery: &telegram.CallbackQuery{
+		ID:      "callback-" + data,
+		From:    &telegram.User{ID: testOwner},
+		Message: &telegram.Message{MessageID: messageID, Chat: telegram.Chat{ID: testOwner, Type: "private"}},
+		Data:    data,
+	}}
+}
 func disableCoalescing(b *Bridge) {
 	b.Config.Lanes.Coalesce = false
 }
@@ -331,6 +363,8 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 	text := h.sentAll(t, "/help — this help")
 	for _, want := range []string{
 		"Consecutive queued tasks run as one turn",
+		"/project [name] — show project buttons or set the default project",
+		"/switch [name] — alias for /project",
 		"/new [project]",
 		"/status — current project first, other projects below",
 		"/queue — alias for /status",
@@ -723,6 +757,100 @@ func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
 	}
 	a2.finish <- runner.Result{Text: "a2 done"}
 	h.sent(t, "a2 done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestProjectPickerInlineKeyboardSwitchesProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/switch")}
+	picker := h.delivered(t, "Tap a project to switch")
+	if picker.ReplyToMessageID != 1 {
+		t.Fatalf("picker reply_to = %d, want 1", picker.ReplyToMessageID)
+	}
+	if len(picker.Buttons) != 1 || len(picker.Buttons[0]) != 2 {
+		t.Fatalf("picker buttons = %#v", picker.Buttons)
+	}
+	if picker.Buttons[0][0].Text != "a" || picker.Buttons[0][0].CallbackData != "project:a" ||
+		picker.Buttons[0][1].Text != "b" || picker.Buttons[0][1].CallbackData != "project:b" {
+		t.Fatalf("picker buttons = %#v", picker.Buttons)
+	}
+	assertNoCalls(t, h)
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(2, picker.ID, "project:b")}
+	confirmed := h.delivered(t, "Default project set to")
+	if confirmed.ReplyToMessageID != picker.ID {
+		t.Fatalf("confirmation reply_to = %d, want %d", confirmed.ReplyToMessageID, picker.ID)
+	}
+	if answer := receive(t, h.tg.answered); answer.ID != "callback-project:b" || answer.Text != "Switched to b." {
+		t.Fatalf("callback answer = %#v", answer)
+	}
+	if h.b.Store.Data.DefaultLane != "b" {
+		t.Fatalf("default lane = %q, want b", h.b.Store.Data.DefaultLane)
+	}
+
+	h.tg.updates <- []telegram.Update{update(3, "task")}
+	c := receive(t, h.r.calls)
+	if c.prompt != "task" || c.dir != h.dirs["b"] {
+		t.Fatalf("task call = %+v, want project b", c)
+	}
+	c.finish <- runner.Result{Text: "b done"}
+	h.sent(t, "b · b done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestProjectPickerSingleProjectHasNoButtons(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project")}
+	message := h.delivered(t, "Current project: p")
+	if len(message.Buttons) != 0 {
+		t.Fatalf("single-project picker buttons = %#v", message.Buttons)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestProjectPickerRejectsUnknownAndUnauthorizedCallbacks(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "/project")}
+	picker := h.delivered(t, "Tap a project to switch")
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(2, picker.ID, "project:gone")}
+	if answer := receive(t, h.tg.answered); answer.Text != "That project is no longer configured. Use /switch." {
+		t.Fatalf("stale callback answer = %#v", answer)
+	}
+	if h.b.Store.Data.DefaultLane != "a" {
+		t.Fatalf("stale callback changed default to %q", h.b.Store.Data.DefaultLane)
+	}
+
+	unauthorized := callbackUpdate(3, picker.ID, "project:b")
+	unauthorized.CallbackQuery.From.ID = 999
+	h.tg.updates <- []telegram.Update{unauthorized}
+	if answer := receive(t, h.tg.answered); answer.Text != "Not authorized." {
+		t.Fatalf("unauthorized callback answer = %#v", answer)
+	}
+	if h.b.Store.Data.DefaultLane != "a" {
+		t.Fatalf("unauthorized callback changed default to %q", h.b.Store.Data.DefaultLane)
+	}
+
+	wrongChat := callbackUpdate(4, picker.ID, "project:b")
+	wrongChat.CallbackQuery.Message.Chat.ID = 999
+	h.tg.updates <- []telegram.Update{wrongChat}
+	if answer := receive(t, h.tg.answered); answer.Text != "Not authorized." {
+		t.Fatalf("wrong-chat callback answer = %#v", answer)
+	}
+	if h.b.Store.Data.DefaultLane != "a" {
+		t.Fatalf("wrong-chat callback changed default to %q", h.b.Store.Data.DefaultLane)
+	}
+	h.offset(t, 5)
+	assertNoCalls(t, h)
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)

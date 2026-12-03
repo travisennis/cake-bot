@@ -29,7 +29,10 @@ func TestPersistence(t *testing.T) {
 			},
 			"other": {},
 		},
-		Outbox: []Reply{{ChatID: 1, Text: "reply", ReplyToMessageID: 12, Project: "cake"}},
+		Outbox: []Reply{{
+			ChatID: 1, Text: "reply", ReplyToMessageID: 12, Project: "cake",
+			Buttons: [][]Button{{{Text: "cake", CallbackData: "project:cake"}}},
+		}},
 	}
 	s.Data = want
 	if err := s.Save(); err != nil {

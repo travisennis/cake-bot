@@ -19,6 +19,8 @@ import (
 type Telegram interface {
 	GetUpdates(context.Context, int64) ([]telegram.Update, error)
 	SendMessage(context.Context, int64, string, int64) ([]telegram.Message, error)
+	SendMessageWithKeyboard(context.Context, int64, string, int64, [][]telegram.InlineKeyboardButton) ([]telegram.Message, error)
+	AnswerCallbackQuery(context.Context, string, string) error
 }
 type Runner interface {
 	Run(context.Context, string, string, string, func(string) error, func(string) error) runner.Result
@@ -191,7 +193,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			sending = true
 			go func() {
-				messages, err := b.Telegram.SendMessage(workCtx, r.ChatID, r.Text, r.ReplyToMessageID)
+				messages, err := b.sendReply(workCtx, r)
 				deliveries <- deliveryResult{messages: messages, err: err}
 			}()
 		}
@@ -206,6 +208,15 @@ func (b *Bridge) Run(ctx context.Context) error {
 		case batch := <-batches:
 			for _, u := range batch.updates {
 				if u.UpdateID < d.Offset {
+					continue
+				}
+				if cq := u.CallbackQuery; cq != nil {
+					if callbackAllowed(cq, b.Config.OwnerID) {
+						b.handleCallback(workCtx, cq, d, s)
+					} else if cq.ID != "" {
+						b.answerCallback(workCtx, cq.ID, "Not authorized.")
+					}
+					d.Offset = u.UpdateID + 1
 					continue
 				}
 				m := u.Message
@@ -617,15 +628,51 @@ func (b *Bridge) projectLabel(project string) string {
 // several projects configured, the destination label keeps later messages
 // recognizable even when the user has switched context.
 func (b *Bridge) replyTo(chat int64, text string, replyToMessageID int64, project string) {
+	b.queueReply(chat, text, replyToMessageID, project, nil)
+}
+
+// replyKeyboard attaches an inline keyboard to the first chunk of a reply.
+func (b *Bridge) replyKeyboard(chat int64, text string, replyToMessageID int64, project string, buttons [][]state.Button) {
+	b.queueReply(chat, text, replyToMessageID, project, buttons)
+}
+
+func (b *Bridge) queueReply(chat int64, text string, replyToMessageID int64, project string, buttons [][]state.Button) {
 	text = b.projectLabel(project) + text
-	for _, chunk := range telegram.Split(text) {
-		b.Store.Data.Outbox = append(b.Store.Data.Outbox, state.Reply{
+	for i, chunk := range telegram.Split(text) {
+		reply := state.Reply{
 			ChatID:           chat,
 			Text:             chunk,
 			ReplyToMessageID: replyToMessageID,
 			Project:          project,
-		})
+		}
+		if i == 0 {
+			reply.Buttons = buttons
+		}
+		b.Store.Data.Outbox = append(b.Store.Data.Outbox, reply)
 	}
+}
+
+func (b *Bridge) sendReply(ctx context.Context, reply state.Reply) ([]telegram.Message, error) {
+	if len(reply.Buttons) == 0 {
+		return b.Telegram.SendMessage(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID)
+	}
+	keyboard := make([][]telegram.InlineKeyboardButton, 0, len(reply.Buttons))
+	for _, row := range reply.Buttons {
+		buttons := make([]telegram.InlineKeyboardButton, 0, len(row))
+		for _, button := range row {
+			if button.Text == "" || button.CallbackData == "" {
+				continue
+			}
+			buttons = append(buttons, telegram.InlineKeyboardButton{Text: button.Text, CallbackData: button.CallbackData})
+		}
+		if len(buttons) > 0 {
+			keyboard = append(keyboard, buttons)
+		}
+	}
+	if len(keyboard) == 0 {
+		return b.Telegram.SendMessage(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID)
+	}
+	return b.Telegram.SendMessageWithKeyboard(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID, keyboard)
 }
 
 func (b *Bridge) replyChat(chat int64) int64 {
@@ -642,6 +689,88 @@ func projectNames(projects map[string]string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+const (
+	projectCallbackPrefix = "project:"
+	projectCallbackLimit  = 64
+	projectButtonsPerRow  = 2
+)
+
+func projectPickerButtons(names []string) [][]state.Button {
+	rows := make([][]state.Button, 0, (len(names)+1)/projectButtonsPerRow)
+	for _, name := range names {
+		data := projectCallbackPrefix + name
+		if len(data) > projectCallbackLimit {
+			continue
+		}
+		button := state.Button{Text: name, CallbackData: data}
+		if len(rows) == 0 || len(rows[len(rows)-1]) == projectButtonsPerRow {
+			rows = append(rows, []state.Button{button})
+			continue
+		}
+		rows[len(rows)-1] = append(rows[len(rows)-1], button)
+	}
+	return rows
+}
+
+func projectButtonCount(rows [][]state.Button) int {
+	count := 0
+	for _, row := range rows {
+		count += len(row)
+	}
+	return count
+}
+
+func projectCallbackName(data string) (string, bool) {
+	name, ok := strings.CutPrefix(data, projectCallbackPrefix)
+	return name, ok && name != ""
+}
+
+func (b *Bridge) sendProjectPicker(m *telegram.Message, d *state.Data, s *scheduler) {
+	if len(s.names) == 1 {
+		b.replyTo(m.Chat.ID, "Current project: "+d.DefaultLane+"\nProjects: "+strings.Join(s.names, ", "), m.MessageID, "")
+		return
+	}
+	buttons := projectPickerButtons(s.names)
+	text := "Current project: " + d.DefaultLane + "\nTap a project to switch. Queued work is unchanged."
+	if projectButtonCount(buttons) < len(s.names) {
+		text += "\nSome aliases are too long for buttons; use /switch <name>."
+	}
+	b.replyKeyboard(m.Chat.ID, text, m.MessageID, "", buttons)
+}
+
+func callbackAllowed(cq *telegram.CallbackQuery, owner int64) bool {
+	return cq != nil && cq.ID != "" && cq.From != nil && cq.From.ID == owner &&
+		cq.Message != nil && cq.Message.Chat.Type == "private" && cq.Message.Chat.ID == owner
+}
+
+func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery, d *state.Data, s *scheduler) {
+	name, ok := projectCallbackName(cq.Data)
+	if !ok {
+		b.answerCallback(ctx, cq.ID, "Unknown picker action.")
+		return
+	}
+	if !projectConfigured(name, s.names) {
+		b.answerCallback(ctx, cq.ID, "That project is no longer configured. Use /switch.")
+		return
+	}
+	d.DefaultLane = name
+	b.replyTo(cq.Message.Chat.ID, "Default project set to "+b.Config.Projects[name]+". Queued work is unchanged.", cq.Message.MessageID, "")
+	b.answerCallback(ctx, cq.ID, "Switched to "+name+".")
+}
+
+func (b *Bridge) answerCallback(ctx context.Context, id, text string) {
+	if id == "" {
+		return
+	}
+	go func() {
+		answerCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := b.Telegram.AnswerCallbackQuery(answerCtx, id, text); err != nil && answerCtx.Err() == nil {
+			b.Logger.Printf("Telegram callback answer failed: %v", err)
+		}
+	}()
 }
 
 // routeMessage applies deterministic routing in precedence order: reply, alias
@@ -775,14 +904,14 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 	command := strings.SplitN(fields[0], "@", 2)[0]
 	switch command {
 	case "/start", "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — list or set the default project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help\nWith several projects, project replies start with the project name.")
-	case "/project":
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help\nWith several projects, project replies start with the project name.")
+	case "/project", "/switch":
 		if len(fields) == 1 {
-			reply("Default: " + d.DefaultLane + "\nProjects: " + strings.Join(s.names, ", "))
+			b.sendProjectPicker(m, d, s)
 			return
 		}
 		if len(fields) != 2 {
-			reply("Usage: /project name")
+			reply("Usage: " + command + " [name]")
 			return
 		}
 		path, ok := b.Config.Projects[fields[1]]

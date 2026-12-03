@@ -33,7 +33,7 @@ func TestGetUpdates(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			t.Error(err)
 		}
-		if r.URL.Path != "/botsecret-token/getUpdates" || p.Offset != 42 || p.Timeout != 30 || len(p.AllowedUpdates) != 2 || p.AllowedUpdates[0] != "message" || p.AllowedUpdates[1] != "edited_message" {
+		if r.URL.Path != "/botsecret-token/getUpdates" || p.Offset != 42 || p.Timeout != 30 || len(p.AllowedUpdates) != 3 || p.AllowedUpdates[0] != "message" || p.AllowedUpdates[1] != "edited_message" || p.AllowedUpdates[2] != "callback_query" {
 			t.Errorf("request: %s %+v", r.URL.Path, p)
 		}
 		fmt.Fprint(w, `{"ok":true,"result":[{"update_id":43,"message":{"message_id":2,"from":{"id":7},"chat":{"id":8,"type":"private"},"text":"hello"}}]}`)
@@ -54,6 +54,20 @@ func TestGetUpdatesRoutingMetadata(t *testing.T) {
 	}
 	if u[0].Message.ReplyToMessage.MessageID != 9 || u[0].Message.MessageThreadID != 12 || !u[0].Message.IsTopicMessage || u[0].EditedMessage == nil || u[0].EditedMessage.MessageID != 3 {
 		t.Fatalf("%+v", u[0])
+	}
+}
+
+func TestGetUpdatesCallbackQuery(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"result":[{"update_id":44,"callback_query":{"id":"cb-1","from":{"id":7},"message":{"message_id":9,"chat":{"id":7,"type":"private"}},"data":"project:b"}}]}`)
+	})
+	u, err := c.GetUpdates(context.Background(), 0)
+	if err != nil || len(u) != 1 || u[0].CallbackQuery == nil {
+		t.Fatalf("%+v %v", u, err)
+	}
+	cq := u[0].CallbackQuery
+	if cq.ID != "cb-1" || cq.From == nil || cq.From.ID != 7 || cq.Message == nil || cq.Message.MessageID != 9 || cq.Data != "project:b" {
+		t.Fatalf("callback query = %+v", cq)
 	}
 }
 
@@ -137,6 +151,59 @@ func TestSendChunksPlainText(t *testing.T) {
 	}
 	if len(sent) != 3 || sent[0].MessageID != 1 || sent[2].MessageID != 3 {
 		t.Fatalf("sent = %+v", sent)
+	}
+}
+
+func TestSendMessageWithKeyboard(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			ChatID      int64 `json:"chat_id"`
+			ReplyMarkup struct {
+				InlineKeyboard [][]struct {
+					Text         string `json:"text"`
+					CallbackData string `json:"callback_data"`
+				} `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+			ReplyParameters struct {
+				MessageID int64 `json:"message_id"`
+			} `json:"reply_parameters"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/botsecret-token/sendMessage" || p.ChatID != 9 || p.ReplyParameters.MessageID != 42 {
+			t.Errorf("request: %s %+v", r.URL.Path, p)
+		}
+		if len(p.ReplyMarkup.InlineKeyboard) != 2 || len(p.ReplyMarkup.InlineKeyboard[0]) != 1 || p.ReplyMarkup.InlineKeyboard[0][0].Text != "a" || p.ReplyMarkup.InlineKeyboard[0][0].CallbackData != "project:a" || p.ReplyMarkup.InlineKeyboard[1][0].Text != "b" {
+			t.Errorf("reply markup: %+v", p.ReplyMarkup)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":55}}`)
+	})
+	sent, err := c.SendMessageWithKeyboard(context.Background(), 9, "choose", 42, [][]InlineKeyboardButton{
+		{{Text: "a", CallbackData: "project:a"}},
+		{{Text: "b", CallbackData: "project:b"}},
+	})
+	if err != nil || len(sent) != 1 || sent[0].MessageID != 55 {
+		t.Fatalf("sent=%+v err=%v", sent, err)
+	}
+}
+
+func TestAnswerCallbackQuery(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			CallbackQueryID string `json:"callback_query_id"`
+			Text            string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/botsecret-token/answerCallbackQuery" || p.CallbackQueryID != "cb-1" || p.Text != "Switched to a." {
+			t.Errorf("request: %s %+v", r.URL.Path, p)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	})
+	if err := c.AnswerCallbackQuery(context.Background(), "cb-1", "Switched to a."); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -40,11 +40,17 @@ type Lane struct {
 	Held       bool  `json:"held,omitempty"`
 }
 
+type Button struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data"`
+}
+
 type Reply struct {
-	ChatID           int64  `json:"chat_id"`
-	Text             string `json:"text"`
-	ReplyToMessageID int64  `json:"reply_to_message_id,omitempty"`
-	Project          string `json:"project,omitempty"`
+	ChatID           int64      `json:"chat_id"`
+	Text             string     `json:"text"`
+	ReplyToMessageID int64      `json:"reply_to_message_id,omitempty"`
+	Project          string     `json:"project,omitempty"`
+	Buttons          [][]Button `json:"buttons,omitempty"`
 }
 
 // ReplyEntry records a bot message that routes a reply back to a project.

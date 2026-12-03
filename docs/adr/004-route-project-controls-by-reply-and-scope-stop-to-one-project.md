@@ -69,3 +69,11 @@ recorded `cake-repl` result: reply-routed `/new`, `/resume` with `/continue`,
 argument precedence, the `routing.reply` setting, a reply to a removed
 project, and untouched sessions, queues, and running jobs in the other
 project.
+
+## Update 2026-12-03
+
+The project picker is now implemented as `/project` and `/switch` inline
+callback buttons. It changes only the durable default project. The reply
+outbox persists button rows so a failed send can retry with its keyboard; the
+command-target resolution above is unchanged. See
+`docs/multi-project-ux-plan.md`.
