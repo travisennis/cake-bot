@@ -80,10 +80,11 @@ standard locations yourself.
 
    Setup prompts for the token without echoing it, verifies it with `getMe`,
    asks you to send `/start` to the bot, and records your numeric owner ID.
-   The current directory becomes the first project alias. Add more with
-   `-project alias=/absolute/path` (repeatable), or set a different default
-   with `-default-project`. If `cake` is not on `PATH`, pass
-   `-cake /path/to/cake`.
+   Stop any other polling bridge or webhook for the same bot first; Telegram
+   allows only one `getUpdates` consumer. The current directory becomes the
+   first project alias. Add more with `-project alias=/absolute/path`
+   (repeatable), or set a different default with `-default-project`. If `cake`
+   is not on `PATH`, pass `-cake /path/to/cake`.
 
    Setup writes the configuration, token, and state path under
    `~/Library/Application Support/cake-bot` on macOS or `~/.config/cake-bot`

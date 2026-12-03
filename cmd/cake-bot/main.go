@@ -46,7 +46,7 @@ func run() error {
 		case "version":
 			printVersion(os.Stdout, currentBuildVersion())
 			return nil
-		case "help", "-help", "--help":
+		case "help":
 			printUsage(os.Stdout)
 			return nil
 		}
@@ -55,6 +55,11 @@ func run() error {
 }
 
 func runBridge() error {
+	flag.Usage = func() {
+		printUsage(flag.CommandLine.Output())
+		fmt.Fprintln(flag.CommandLine.Output(), "\nBridge flags:")
+		flag.PrintDefaults()
+	}
 	configDir, configDirErr := os.UserConfigDir()
 	defaultConfig := ""
 	if configDirErr == nil {
