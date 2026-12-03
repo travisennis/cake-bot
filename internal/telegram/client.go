@@ -57,6 +57,18 @@ type BotInfo struct {
 	AllowsUsersToCreateTopics bool   `json:"allows_users_to_create_topics"`
 }
 
+// BotCommand is one entry in Telegram's command menu. Command omits the
+// leading slash and must be lowercase; Telegram validates both fields.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+type botCommandScopeChat struct {
+	Type   string `json:"type"`
+	ChatID int64  `json:"chat_id"`
+}
+
 type Client struct {
 	token   string
 	baseURL string
@@ -145,6 +157,19 @@ func (c *Client) GetMe(ctx context.Context) (BotInfo, error) {
 		return BotInfo{}, errors.New("invalid Telegram getMe response")
 	}
 	return info, nil
+}
+
+// SetMyCommands replaces the command menu visible in one private chat. The
+// menu is scoped to chatID so only the bridge owner sees it.
+func (c *Client) SetMyCommands(ctx context.Context, chatID int64, commands []BotCommand) error {
+	if chatID <= 0 {
+		return errors.New("invalid Telegram chat id")
+	}
+	_, err := c.call(ctx, "setMyCommands", struct {
+		Commands []BotCommand        `json:"commands"`
+		Scope    botCommandScopeChat `json:"scope"`
+	}{commands, botCommandScopeChat{Type: "chat", ChatID: chatID}})
+	return err
 }
 
 // SendMessage sends text in Telegram-sized chunks and returns the delivered

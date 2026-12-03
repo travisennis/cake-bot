@@ -149,6 +149,8 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 | `/retry` | Resend failed/uncertain replies; may duplicate a message already delivered |
 | `/help` | Show commands |
 
+At startup cake-bot registers `/project`, `/new`, `/status`, `/resume`, `/stop`, `/retry`, and `/help` in the owner's private-chat Telegram command menu. `/start` and the compatibility aliases (`/switch`, `/queue`, `/continue`, `/cancel`) still work when typed but are omitted to keep the menu short. Registration is scoped to the owner's chat, retried on every start, and best-effort: a Telegram API failure is logged and polling continues, so the commands remain available when typed.
+
 Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. That applies to ordinary text and to project controls such as `/new`, `/resume`, and `/stop`; an explicit project argument wins over the reply. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
 
 With several projects, `/project` or `/switch` sends an inline keyboard with one button per alias. A tap sets the durable default project, confirms it, and leaves every lane's queue and running turn untouched. The picker never invokes cake. Buttons carry the project alias, so a stale button for a removed project is rejected. `/project cake` and `/switch cake` remain text shortcuts.
@@ -309,7 +311,7 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 just check
 ```
 
-Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
 
 `just check` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

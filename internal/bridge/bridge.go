@@ -24,7 +24,21 @@ type Telegram interface {
 	SendMessage(context.Context, int64, string, int64) ([]telegram.Message, error)
 	SendMessageWithKeyboard(context.Context, int64, string, int64, [][]telegram.InlineKeyboardButton) ([]telegram.Message, error)
 	AnswerCallbackQuery(context.Context, string, string) error
+	SetMyCommands(context.Context, int64, []telegram.BotCommand) error
 }
+
+// primaryCommands is the owner's Telegram command menu. Compatibility aliases
+// remain usable when typed but are omitted to keep the menu short.
+var primaryCommands = []telegram.BotCommand{
+	{Command: "project", Description: "Show or switch the default project"},
+	{Command: "new", Description: "Start a fresh conversation after pending work"},
+	{Command: "status", Description: "Show project lanes, queues, and delivery failures"},
+	{Command: "resume", Description: "Resume a held project and run its queue"},
+	{Command: "stop", Description: "Stop a project or all projects and clear queues"},
+	{Command: "retry", Description: "Resend failed or uncertain replies"},
+	{Command: "help", Description: "Show commands and routing"},
+}
+
 type Runner interface {
 	Run(context.Context, string, string, string, func(string) error, func(string) error) runner.Result
 }
@@ -150,6 +164,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 	}
 	workCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	if err := b.Telegram.SetMyCommands(workCtx, b.Config.OwnerID, primaryCommands); err != nil && workCtx.Err() == nil {
+		b.Logger.Printf("could not register the Telegram command menu: %v", err)
+	}
 	batches := make(chan batch)
 	go b.poll(workCtx, d.Offset, batches)
 	results := make(chan jobResult)

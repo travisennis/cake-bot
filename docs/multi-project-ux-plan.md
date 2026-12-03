@@ -6,7 +6,7 @@ Give each configured project a named topic in the owner's private Telegram chat.
 
 **First-release acceptance test:** With `cake` running and capacity set to one, open `cake-repl`, send a task, see why it is waiting, and withdraw it. The original `cake` task finishes normally. A person should be able to do this from their phone without looking up a command.
 
-**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The inline project picker is implemented for `/project` and `/switch`. Global-stop confirmation is implemented for `/stop all` and `/cancel all`. The rest of slice 1 — Telegram's command menu — remains.
+**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The inline project picker is implemented for `/project` and `/switch`. Global-stop confirmation is implemented for `/stop all` and `/cancel all`. The primary commands are registered in Telegram's owner-scoped command menu. Slice 1 is complete.
 
 ## First slice: command routing and visibility
 
@@ -29,6 +29,10 @@ When several projects are configured, project-addressed replies lead with `proje
 ## Global-stop confirmation
 
 `/stop all` and `/cancel all` list the affected active, paused, and waiting work and send **Stop all projects** and **Keep working** buttons. The token is bound to a hash of the lanes, queues, and active turns shown. Confirming cancels active work and clears every queue; keeping leaves everything unchanged. A changed queue, a second tap, a newer `/stop all`, or a bridge restart makes the old buttons stale, and a stale tap changes nothing. No-work requests reply directly that there is nothing to stop. The confirmation never invokes Cake and is not persisted across a restart.
+
+## Command menu
+
+At startup the bridge registers `/project`, `/new`, `/status`, `/resume`, `/stop`, `/retry`, and `/help` in the owner's private-chat Telegram command menu. `/start` and the compatibility aliases (`/switch`, `/queue`, `/continue`, `/cancel`) remain usable when typed. Registration is scoped to the owner, retried on each start, and best-effort: a Telegram API failure is logged and polling continues.
 
 ## What Trav sees
 
@@ -59,9 +63,9 @@ When several projects are configured, project-addressed replies lead with `proje
 
 Share project resolution across task and command handlers. Introduce the command aliases, change cancellation scope, and render current-first status, short queue previews, and destination labels. Keep the persisted current selection across restarts. Describe `default_project` in `-show-config` as the initial selection. Keep the existing per-project sessions, queue ordering, coalescing, concurrency cap, and edit behavior.
 
-Add inline buttons where this slice needs them, starting with project selection and global-stop confirmation. Register the primary commands with Telegram so they appear in its command menu. Implement callbacks through the existing owner-only private-chat update path. Bind each button to the project, work, and choice it represents. A second tap, stale confirmation, or restart must never apply an old action to newly queued work. An unresolved destination must survive polling acknowledgement until the owner chooses or dismisses it.
+Add inline buttons where this slice needs them, starting with project selection and global-stop confirmation. The bridge registers the primary commands in Telegram's owner-scoped command menu at startup. Implement callbacks through the existing owner-only private-chat update path. Bind each button to the project, work, and choice it represents. A second tap, stale confirmation, or restart must never apply an old action to newly queued work. An unresolved destination must survive polling acknowledgement until the owner chooses or dismisses it.
 
-**Done when** replying “fix it” and replying `/stop` to the same project result target the same project, a canceled confirmation changes nothing, and legacy `/cancel` follows the new scope. The picker works without invoking Cake.
+**Done when** replying “fix it” and replying `/stop` to the same project result target the same project, a canceled confirmation changes nothing, and legacy `/cancel` follows the new scope. The picker works without invoking Cake, and the command menu lists the primary controls.
 
 ### 2. Give each project a private-chat topic
 

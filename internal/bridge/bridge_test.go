@@ -36,14 +36,21 @@ type answeredCallback struct {
 	Text string
 }
 
+type commandRegistration struct {
+	chatID   int64
+	commands []telegram.BotCommand
+}
+
 type fakeTelegram struct {
-	updates   chan []telegram.Update
-	offsets   chan int64
-	sent      chan string
-	delivered chan sentMessage
-	answered  chan answeredCallback
-	failText  string
-	nextID    atomic.Int64
+	updates    chan []telegram.Update
+	offsets    chan int64
+	sent       chan string
+	delivered  chan sentMessage
+	answered   chan answeredCallback
+	commands   chan commandRegistration
+	commandErr error
+	failText   string
+	nextID     atomic.Int64
 }
 
 func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram.Update, error) {
@@ -90,6 +97,15 @@ func (f *fakeTelegram) AnswerCallbackQuery(ctx context.Context, id, text string)
 	select {
 	case f.answered <- answeredCallback{ID: id, Text: text}:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *fakeTelegram) SetMyCommands(ctx context.Context, chatID int64, commands []telegram.BotCommand) error {
+	select {
+	case f.commands <- commandRegistration{chatID: chatID, commands: append([]telegram.BotCommand(nil), commands...)}:
+		return f.commandErr
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -188,7 +204,7 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 	for _, name := range projects {
 		dirs[name] = t.TempDir()
 	}
-	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), failText: failText}
+	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), failText: failText}
 	tg.nextID.Store(1000)
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
@@ -367,6 +383,36 @@ func TestOwnerPrivateAuthorizationAndDuplicateUpdates(t *testing.T) {
 	if h.b.Store.Data.Offset != 6 {
 		t.Fatal("duplicate changed durable offset")
 	}
+}
+
+func TestStartupRegistersPrimaryCommands(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	reg := receive(t, h.tg.commands)
+	if reg.chatID != testOwner {
+		t.Fatalf("registered in chat %d, want owner %d", reg.chatID, testOwner)
+	}
+	want := []telegram.BotCommand{
+		{Command: "project", Description: "Show or switch the default project"},
+		{Command: "new", Description: "Start a fresh conversation after pending work"},
+		{Command: "status", Description: "Show project lanes, queues, and delivery failures"},
+		{Command: "resume", Description: "Resume a held project and run its queue"},
+		{Command: "stop", Description: "Stop a project or all projects and clear queues"},
+		{Command: "retry", Description: "Resend failed or uncertain replies"},
+		{Command: "help", Description: "Show commands and routing"},
+	}
+	if !reflect.DeepEqual(reg.commands, want) {
+		t.Fatalf("commands = %#v, want %#v", reg.commands, want)
+	}
+}
+
+func TestCommandMenuRegistrationFailureDoesNotStopPolling(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.Telegram.(*fakeTelegram).commandErr = errors.New("fixture command menu failure")
+	})
+	if reg := receive(t, h.tg.commands); len(reg.commands) == 0 {
+		t.Fatal("no commands registered")
+	}
+	h.offset(t, 0)
 }
 
 func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {

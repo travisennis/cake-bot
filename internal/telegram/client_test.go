@@ -118,6 +118,34 @@ func TestGetMeHonorsContext(t *testing.T) {
 	}
 }
 
+func TestSetMyCommands(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			Commands []BotCommand `json:"commands"`
+			Scope    struct {
+				Type   string `json:"type"`
+				ChatID int64  `json:"chat_id"`
+			} `json:"scope"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/botsecret-token/setMyCommands" {
+			t.Errorf("path: %s", r.URL.Path)
+		}
+		if p.Scope.Type != "chat" || p.Scope.ChatID != 123 {
+			t.Errorf("scope: %+v", p.Scope)
+		}
+		if len(p.Commands) != 2 || p.Commands[0].Command != "project" || p.Commands[0].Description != "Switch project" || p.Commands[1].Command != "help" {
+			t.Errorf("commands: %+v", p.Commands)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	})
+	if err := c.SetMyCommands(context.Background(), 123, []BotCommand{{Command: "project", Description: "Switch project"}, {Command: "help", Description: "Show help"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSendChunksPlainText(t *testing.T) {
 	var got []string
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
