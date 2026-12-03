@@ -150,9 +150,11 @@ The token can alternatively be supplied through `TELEGRAM_BOT_TOKEN`; `-token-fi
 
 Routing is deterministic and never asks a model. A reply to a bridge message sent for a project routes to that project. That applies to ordinary text and to project controls such as `/new`, `/resume`, and `/stop`; an explicit project argument wins over the reply. Otherwise a leading configured alias such as `cake: ...` (case-insensitive) routes one message and is removed from the prompt. Everything else goes to the default project. An unknown alias stays in the prompt and uses the default. Set `routing.reply` or `routing.prefix` to `false` to disable that rule.
 
+When more than one project is configured, every project-addressed reply starts with `project · `, including queue acknowledgements, project-control confirmations, errors, and assistant output. This keeps a late result from another lane recognizable. A single-project chat omits the label. The visible label is presentation only; routing still uses the reply index and prefix rules.
+
 Each project has a lane with its own saved conversation. One turn runs per lane; `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to `lanes.max_pending_per_project` messages wait per lane, default `20`. A message over the cap gets a queue-full reply and is not queued. `/status` shows the current project first, then the other projects, with a short next-prompt preview; `/queue` is an alias. Every non-empty assistant message cake streams is delivered as its own reply as the turn runs; the final `task_complete` text is not sent again when it matches the last delivered message.
 
-While a lane is busy, consecutive task messages coalesce when the lane frees up. The turn receives numbered parts in arrival order plus the instruction that later messages override earlier ones on conflict. A burst is one full-context cake turn, not one turn per message. `/new` is a barrier: it waits separately and splits a burst. Only the first message in a pending group is acknowledged, and a coalesced group never exceeds the per-lane cap. Set `lanes.coalesce` to `false` to run one turn per message.
+While a lane is busy, consecutive task messages coalesce when the lane frees up. The turn receives numbered parts in arrival order plus the instruction that later messages override earlier ones on conflict. A burst is one full-context cake turn, not one turn per message. `/new` is a barrier: it waits separately and splits a burst. Only the first message in a pending group is acknowledged, and a coalesced group never exceeds the per-lane cap. The acknowledgement names the destination when several projects are configured. Set `lanes.coalesce` to `false` to run one turn per message.
 
 An edit to a message that is still waiting replaces that queued part. An edit to a message whose turn is already active is queued as a new task. A burst's first reply is threaded to its last source message and says how many messages it handled.
 
@@ -302,7 +304,7 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 just check
 ```
 
-Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration.
 
 `just check` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

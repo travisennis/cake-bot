@@ -336,6 +336,7 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 		"/queue — alias for /status",
 		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
 		"/stop [project|all] — stop lanes and clear queues (alias /cancel)",
+		"With several projects, project replies start with the project name.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
@@ -359,7 +360,7 @@ func TestPromptsAreSerialAndResumePersistedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.tg.updates <- []telegram.Update{update(2, "second")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	assertNoCalls(t, h)
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	second := receive(t, h.r.calls)
@@ -379,7 +380,7 @@ func TestCancelStopsActiveAndClearsQueuedPrompts(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "first")}
 	c := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "dependent")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
 	waitClosed(t, c.canceled)
 	h.sent(t, "Task stopped:")
@@ -453,7 +454,7 @@ func TestCompactionRunsAfterCleanTurnBeforeNextPrompt(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "second")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	h.sent(t, "first result")
 
@@ -497,7 +498,7 @@ func TestCompactionFailureWarnsAndUnblocksNextPrompt(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "second")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	c := receive(t, comp.calls)
 	c.finish <- compact.Result{ExitCode: 1, Stderr: "checkpoint unavailable"}
@@ -532,7 +533,7 @@ func TestCancelStopsCompactionAndClearsQueue(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "dependent")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	first.finish <- runner.Result{SessionID: "session-one", Text: "first result"}
 	c := receive(t, comp.calls)
 	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
@@ -704,7 +705,7 @@ func TestProjectSwitchDoesNotBlockOrMoveQueuedWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(4, "/project b")}
 	h.sent(t, "Default project set to")
 	h.tg.updates <- []telegram.Update{update(5, "b1")}
-	h.sent(t, "Queued for b.")
+	h.sent(t, "b · Task queued.")
 	h.tg.updates <- []telegram.Update{update(6, "/status")}
 	h.sentAll(t, "Current project: b", "a: working, 1 waiting", "b: 1 waiting")
 	assertNoCalls(t, h)
@@ -781,11 +782,17 @@ func TestOutgoingRepliesThreadAndRecordProject(t *testing.T) {
 	c := receive(t, h.r.calls)
 	c.finish <- runner.Result{Text: "final answer"}
 
-	ack := h.delivered(t, "Queued for p.")
+	ack := h.delivered(t, "Task queued.")
+	if strings.Contains(ack.Text, "p · ") {
+		t.Fatalf("single-project ack is labelled: %q", ack.Text)
+	}
 	if ack.ReplyToMessageID != 1 {
 		t.Fatalf("ack reply_to = %d, want 1", ack.ReplyToMessageID)
 	}
 	final := h.delivered(t, "final answer")
+	if strings.Contains(final.Text, "p · ") {
+		t.Fatalf("single-project result is labelled: %q", final.Text)
+	}
 	if final.ReplyToMessageID != 1 {
 		t.Fatalf("final reply_to = %d, want 1", final.ReplyToMessageID)
 	}
@@ -804,6 +811,37 @@ func TestOutgoingRepliesThreadAndRecordProject(t *testing.T) {
 	}
 }
 
+func TestMultiProjectRepliesStartWithDestination(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "a: first")}
+	a := receive(t, h.r.calls)
+	if a.prompt != "first" || a.dir != h.dirs["a"] {
+		t.Fatalf("a call = %+v", a)
+	}
+	h.sent(t, "a · Task queued.")
+
+	h.tg.updates <- []telegram.Update{update(2, "b: second")}
+	h.sent(t, "b · Task queued.")
+	a.finish <- runner.Result{Text: "a done"}
+	h.sent(t, "a · a done")
+	b := receive(t, h.r.calls)
+	if b.prompt != "second" || b.dir != h.dirs["b"] {
+		t.Fatalf("b call = %+v", b)
+	}
+	b.finish <- runner.Result{Text: "b done"}
+	h.sent(t, "b · b done")
+
+	h.tg.updates <- []telegram.Update{update(3, "/status")}
+	status := h.sentAll(t, "Current project: a", "b: ready")
+	if strings.HasPrefix(status, "a · ") {
+		t.Fatalf("global status was destination-labelled: %q", status)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
 func TestReplyRoutingUsesRecordedProject(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
 		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "b"}}
@@ -813,7 +851,7 @@ func TestReplyRoutingUsesRecordedProject(t *testing.T) {
 	if c.prompt != "follow up" || c.dir != h.dirs["b"] {
 		t.Fatalf("call = %+v, want project b", c)
 	}
-	h.sent(t, "Queued for b.")
+	h.sent(t, "b · Task queued.")
 	c.finish <- runner.Result{Text: "b done"}
 	h.sent(t, "b done")
 	h.stop(t)
@@ -847,7 +885,7 @@ func TestAliasPrefixRoutesOneMessageAndStripsPrefix(t *testing.T) {
 	if c.prompt != "fix the tests" || c.dir != h.dirs["B"] {
 		t.Fatalf("call = %+v, want project B", c)
 	}
-	h.sent(t, "Queued for B.")
+	h.sent(t, "B · Task queued.")
 	c.finish <- runner.Result{Text: "B done"}
 	h.sent(t, "B done")
 
@@ -902,7 +940,7 @@ func TestNewCommandFollowsReplyRouting(t *testing.T) {
 	// A reply to a recorded cake-repl result retargets /new even though cake is
 	// the current project.
 	h.tg.updates <- []telegram.Update{replyUpdate(2, 900, "/new")}
-	h.sent(t, "Started a fresh conversation in cake-repl.")
+	h.sent(t, "cake-repl · Started a fresh conversation.")
 	if _, ok := h.b.Store.Data.Sessions["cake-repl"]; ok {
 		t.Fatal("reply-routed /new kept the cake-repl session")
 	}
@@ -919,13 +957,13 @@ func TestNewCommandFollowsReplyRouting(t *testing.T) {
 	// Without a reply, /new still uses the current project and queues behind
 	// its active turn.
 	h.tg.updates <- []telegram.Update{update(3, "/new")}
-	h.sent(t, "Queued /new for cake after its pending work.")
+	h.sent(t, "cake · Queued /new after its pending work.")
 	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || len(lane.Pending) != 1 || lane.Pending[0].Kind != state.JobNew {
 		t.Fatalf("cake lane queue = %#v, want one queued /new", lane)
 	}
 
 	cake.finish <- runner.Result{SessionID: "cake-session", Text: "cake done"}
-	h.sent(t, "Started a fresh conversation in cake.")
+	h.sent(t, "cake · Started a fresh conversation.")
 	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
 		t.Fatal("default-routed /new kept the cake session")
 	}
@@ -958,7 +996,7 @@ func TestResumeCommandsFollowReplyRouting(t *testing.T) {
 	}, "", nil, nil)
 
 	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/resume")}
-	h.sent(t, "Project cake-repl resumed. Its pending messages will run now.")
+	h.sent(t, "cake-repl · Resumed. Its pending messages will run now.")
 	repl := receive(t, h.r.calls)
 	if repl.prompt != "repl pending" || repl.dir != h.dirs["cake-repl"] {
 		t.Fatalf("repl run = %+v", repl)
@@ -973,7 +1011,7 @@ func TestResumeCommandsFollowReplyRouting(t *testing.T) {
 
 	// /continue is the compatibility alias and follows the same reply routing.
 	h.tg.updates <- []telegram.Update{replyUpdate(2, 901, "/continue")}
-	h.sent(t, "Project cake resumed. Its pending messages will run now.")
+	h.sent(t, "cake · Resumed. Its pending messages will run now.")
 	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Held || len(lane.Pending) != 1 {
 		t.Fatalf("cake lane after /continue = %#v, want released and queued", lane)
 	}
@@ -1008,13 +1046,13 @@ func TestStopCommandsFollowReplyRouting(t *testing.T) {
 		t.Fatalf("repl run = %+v", repl)
 	}
 	h.tg.updates <- []telegram.Update{update(2, "cake-repl: repl follow-up")}
-	h.sent(t, "Queued for cake-repl.")
+	h.sent(t, "cake-repl · Task queued.")
 	h.tg.updates <- []telegram.Update{update(3, "cake work")}
-	h.sent(t, "Queued for cake.")
+	h.sent(t, "cake · Task queued.")
 
 	// /stop replying to a cake-repl result stops only that project.
 	h.tg.updates <- []telegram.Update{replyUpdate(4, 900, "/stop")}
-	h.sent(t, "Cancellation requested for cake-repl")
+	h.sent(t, "cake-repl · Cancellation requested; queued messages were cleared.")
 	waitClosed(t, repl.canceled)
 	cake := receive(t, h.r.calls)
 	if cake.prompt != "cake work" || cake.dir != h.dirs["cake"] {
@@ -1029,9 +1067,9 @@ func TestStopCommandsFollowReplyRouting(t *testing.T) {
 
 	// /cancel is the compatibility alias and follows the same reply routing.
 	h.tg.updates <- []telegram.Update{update(5, "cake-repl: repl again")}
-	h.sent(t, "Queued for cake-repl.")
+	h.sent(t, "cake-repl · Task queued.")
 	h.tg.updates <- []telegram.Update{replyUpdate(6, 901, "/cancel")}
-	h.sent(t, "Cancellation requested for cake")
+	h.sent(t, "cake · Cancellation requested; queued messages were cleared.")
 	waitClosed(t, cake.canceled)
 	replAgain := receive(t, h.r.calls)
 	if replAgain.prompt != "repl again" || replAgain.dir != h.dirs["cake-repl"] {
@@ -1058,12 +1096,12 @@ func TestBareStopScopesToCurrentProject(t *testing.T) {
 		t.Fatalf("repl run = %+v", repl)
 	}
 	h.tg.updates <- []telegram.Update{update(2, "cake work")}
-	h.sent(t, "Queued for cake.")
+	h.sent(t, "cake · Task queued.")
 
 	// The default project is cake. A bare /stop clears cake's queue and leaves
 	// the running cake-repl turn alone.
 	h.tg.updates <- []telegram.Update{update(3, "/stop")}
-	h.sent(t, "No active task in cake. Its queue was cleared.")
+	h.sent(t, "cake · No active task. Its queue was cleared.")
 	select {
 	case <-repl.canceled:
 		t.Fatal("bare /stop canceled the non-current project")
@@ -1116,7 +1154,7 @@ func TestCommandReplyRoutingHonorsRoutingSetting(t *testing.T) {
 	})
 
 	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/new")}
-	h.sent(t, "Started a fresh conversation in cake.")
+	h.sent(t, "cake · Started a fresh conversation.")
 	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
 		t.Fatal("default-routed /new kept the cake session")
 	}
@@ -1138,7 +1176,7 @@ func TestExplicitProjectArgumentBeatsCommandReplyRouting(t *testing.T) {
 	}, "", nil, nil)
 
 	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/new cake")}
-	h.sent(t, "Started a fresh conversation in cake.")
+	h.sent(t, "cake · Started a fresh conversation.")
 	if _, ok := h.b.Store.Data.Sessions["cake"]; ok {
 		t.Fatal("explicit /new cake kept the cake session")
 	}
@@ -1164,18 +1202,18 @@ func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 	}
 
 	h.tg.updates <- []telegram.Update{update(3, "/new a"), update(4, "a2")}
-	h.sent(t, "Queued /new for a")
+	h.sent(t, "a · Queued /new after its pending work.")
 	h.tg.updates <- []telegram.Update{update(5, "/queue")}
 	h.sentAll(t, "a: working, 2 waiting, next: /new")
 
 	h.tg.updates <- []telegram.Update{update(6, "/new b")}
-	h.sent(t, "Started a fresh conversation in b.")
+	h.sent(t, "b · Started a fresh conversation.")
 	h.tg.updates <- []telegram.Update{update(7, "/queue")}
 	h.sentAll(t, "b: ready")
 
 	a1.finish <- runner.Result{Text: "a1 done"}
 	h.sent(t, "a1 done")
-	h.sent(t, "Started a fresh conversation in a.")
+	h.sent(t, "a · Started a fresh conversation.")
 	a2 := receive(t, h.r.calls)
 	if a2.prompt != "a2" || a2.id != "" {
 		t.Fatalf("a2 call = %+v, want empty session after /new barrier", a2)
@@ -1211,7 +1249,7 @@ func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
 		t.Fatalf("first = %q", a.prompt)
 	}
 	h.tg.updates <- []telegram.Update{update(3, "/project b"), update(4, "b task")}
-	h.sent(t, "Queued for b.")
+	h.sent(t, "b · Task queued.")
 	h.tg.updates <- []telegram.Update{update(5, "/status")}
 	status := h.sentAll(t,
 		"Current project: b",
@@ -1249,7 +1287,7 @@ func TestStatusTruncatesQueuePreview(t *testing.T) {
 	first := receive(t, h.r.calls)
 	long := strings.Repeat("x", 100)
 	h.tg.updates <- []telegram.Update{update(2, long)}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{update(3, "/status")}
 	status := h.sentAll(t, "Current project: p", "p: working, 1 waiting, next: ")
 	if strings.Contains(status, long) {
@@ -1276,10 +1314,10 @@ func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
 		t.Fatalf("p1 id = %q", p1.id)
 	}
 	h.tg.updates <- []telegram.Update{update(2, "p2")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 
 	p1.finish <- contextMismatchResult("stale")
-	h.sentAll(t, "saved session was cleared", "Project p is held")
+	h.sentAll(t, "saved session was cleared", "Paused after a failed task")
 	if _, ok := h.b.Store.Data.Sessions["p"]; ok {
 		t.Fatalf("saved session was not cleared: %#v", h.b.Store.Data.Sessions)
 	}
@@ -1287,7 +1325,7 @@ func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
 	// /cancel drops pending work and unholds, but the cleared session must
 	// make the next task start fresh instead of resuming the rejected ID.
 	h.tg.updates <- []telegram.Update{update(3, "/cancel p")}
-	h.sent(t, "No active task in p")
+	h.sent(t, "No active task. Its queue was cleared.")
 	h.tg.updates <- []telegram.Update{update(4, "p3")}
 	p3 := receive(t, h.r.calls)
 	if p3.id != "" || p3.prompt != "p3" {
@@ -1312,16 +1350,16 @@ func TestContextMismatchContinueRunsQueuedWorkFresh(t *testing.T) {
 	}
 
 	h.tg.updates <- []telegram.Update{update(2, "/new p")}
-	h.sent(t, "Queued /new for p")
+	h.sent(t, "Queued /new after its pending work.")
 	h.tg.updates <- []telegram.Update{update(3, "p2")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 
 	p1.finish <- contextMismatchResult("stale")
-	h.sentAll(t, "saved session was cleared", "Project p is held")
+	h.sentAll(t, "saved session was cleared", "Paused after a failed task")
 
 	h.tg.updates <- []telegram.Update{update(4, "/continue p")}
-	h.sent(t, "Project p resumed")
-	h.sent(t, "Started a fresh conversation in p.")
+	h.sent(t, "Resumed. Its pending messages will run now.")
+	h.sent(t, "Started a fresh conversation.")
 	p2 := receive(t, h.r.calls)
 	if p2.id != "" || p2.prompt != "p2" {
 		t.Fatalf("p2 call = %+v; want fresh conversation", p2)
@@ -1344,13 +1382,13 @@ func TestOtherInputErrorKeepsSavedSession(t *testing.T) {
 		t.Fatalf("p1 id = %q", p1.id)
 	}
 	p1.finish <- runner.Result{SessionID: "saved", ExitCode: 3, Stderr: "different input error", Err: errors.New("cake failed")}
-	h.sent(t, "Project p is held")
+	h.sent(t, "Paused after a failed task")
 	if got := h.b.Store.Data.Sessions["p"]; got != "saved" {
 		t.Fatalf("session after unrelated input error = %q, want saved", got)
 	}
 
 	h.tg.updates <- []telegram.Update{update(2, "/cancel p")}
-	h.sent(t, "No active task in p")
+	h.sent(t, "No active task. Its queue was cleared.")
 	h.tg.updates <- []telegram.Update{update(3, "p2")}
 	p2 := receive(t, h.r.calls)
 	if p2.id != "saved" || p2.prompt != "p2" {
@@ -1369,16 +1407,16 @@ func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "p1")}
 	p1 := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "p2")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	p1.finish <- runner.Result{Err: errors.New("boom")}
-	h.sent(t, "Project p is held")
+	h.sent(t, "Paused after a failed task")
 	assertNoCalls(t, h)
 	h.tg.updates <- []telegram.Update{update(3, "/status")}
 	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
 	h.tg.updates <- []telegram.Update{update(4, "/queue")}
 	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
 	h.tg.updates <- []telegram.Update{update(5, "/cancel p")}
-	h.sent(t, "No active task in p")
+	h.sent(t, "No active task. Its queue was cleared.")
 	h.tg.updates <- []telegram.Update{update(6, "/queue")}
 	h.sentAll(t, "p: ready")
 	h.tg.updates <- []telegram.Update{update(7, "p3")}
@@ -1399,9 +1437,9 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
 	a1 := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(4, "/project b"), update(5, "b1")}
-	h.sent(t, "Queued for b.")
+	h.sent(t, "b · Task queued.")
 	h.tg.updates <- []telegram.Update{update(6, "/cancel b")}
-	h.sent(t, "No active task in b")
+	h.sent(t, "b · No active task. Its queue was cleared.")
 	h.tg.updates <- []telegram.Update{update(7, "/queue")}
 	h.sentAll(t, "Current project: b", "a: working, 1 waiting, next: a2", "b: ready")
 	assertNoCalls(t, h)
@@ -1438,7 +1476,7 @@ func TestMaxPendingIsPerProject(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(6, "a4")}
 	h.sent(t, "full (2 messages)")
 	h.tg.updates <- []telegram.Update{update(7, "/project b"), update(8, "b1")}
-	h.sent(t, "Queued for b.")
+	h.sent(t, "b · Task queued.")
 	h.tg.updates <- []telegram.Update{update(9, "/queue")}
 	h.sentAll(t, "Current project: b", "a: working, 2 waiting, next: a2", "b: 1 waiting, next: b1")
 	h.stop(t)
@@ -1513,7 +1551,7 @@ func TestShutdownLeavesActiveJobForRestartRecovery(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "task")}
 	receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "dependent")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	h.cancel()
 	waitClosed(t, h.done)
 	if h.err != nil {
@@ -1654,10 +1692,10 @@ func TestCoalescingStopsAtQueuedCommand(t *testing.T) {
 	if first.prompt != "first" {
 		t.Fatalf("first prompt = %q", first.prompt)
 	}
-	h.sent(t, "Queued /new for p")
+	h.sent(t, "Queued /new after its pending work.")
 	assertNoCalls(t, h)
 	first.finish <- runner.Result{Text: "first done"}
-	h.sent(t, "Started a fresh conversation in p.")
+	h.sent(t, "Started a fresh conversation.")
 	second := receive(t, h.r.calls)
 	if second.prompt != "second" || second.id != "" {
 		t.Fatalf("second call = %+v", second)
@@ -1677,7 +1715,7 @@ func TestCoalescedGroupRespectsPendingCap(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "active")}
 	active := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "one"), update(3, "two")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{update(4, "over cap")}
 	h.sent(t, "full (2 messages)")
 	h.offset(t, 5)
@@ -1704,9 +1742,9 @@ func TestEditQueuedMessageUpdatesCoalescedPrompt(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "active")}
 	active := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "first"), update(3, "second")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{editUpdate(4, 2, "corrected")}
-	h.sent(t, "Updated the queued message for p.")
+	h.sent(t, "Updated the queued message.")
 	if lane := h.b.Store.Data.Lanes["p"]; len(lane.Pending) != 2 || lane.Pending[0].Prompt != "corrected" {
 		t.Fatalf("queued jobs after edit = %#v", lane.Pending)
 	}
@@ -1729,7 +1767,7 @@ func TestEditActiveMessageQueuesNewTask(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "original")}
 	active := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{editUpdate(2, 1, "revised")}
-	h.sent(t, "Queued edited message for p.")
+	h.sent(t, "Edited message queued.")
 	if lane := h.b.Store.Data.Lanes["p"]; lane.Active == nil || lane.Active.Prompt != "original" || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "revised" {
 		t.Fatalf("lane after active edit = %#v", lane)
 	}
@@ -1755,7 +1793,7 @@ func TestEditPartOfActiveCoalescedJobQueuesNewTask(t *testing.T) {
 		t.Fatalf("active prompt = %q", active.prompt)
 	}
 	h.tg.updates <- []telegram.Update{editUpdate(3, 1, "revised first")}
-	h.sent(t, "Queued edited message for p.")
+	h.sent(t, "Edited message queued.")
 	active.finish <- runner.Result{Text: "group done"}
 	next := receive(t, h.r.calls)
 	if next.prompt != "revised first" {
@@ -1774,7 +1812,7 @@ func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "p1")}
 	p1 := receive(t, h.r.calls)
 	h.tg.updates <- []telegram.Update{update(2, "p2")}
-	h.sent(t, "Queued for p.")
+	h.sent(t, "Task queued.")
 	p1.finish <- runner.Result{Err: errors.New("boom")}
 	h.sent(t, "Use /resume p")
 	assertNoCalls(t, h)
@@ -1783,7 +1821,7 @@ func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
 	}
 
 	h.tg.updates <- []telegram.Update{update(3, "/continue")}
-	h.sent(t, "Project p resumed.")
+	h.sent(t, "Resumed. Its pending messages will run now.")
 	p2 := receive(t, h.r.calls)
 	if p2.prompt != "p2" {
 		t.Fatalf("continued prompt = %q", p2.prompt)
@@ -1830,7 +1868,7 @@ func TestRestartHoldCanContinueWithoutReplayingActiveJob(t *testing.T) {
 	}, "", nil)
 	h.sent(t, "restarted during your previous task")
 	h.tg.updates <- []telegram.Update{update(3, "/continue")}
-	h.sent(t, "Project p resumed.")
+	h.sent(t, "Resumed. Its pending messages will run now.")
 	c := receive(t, h.r.calls)
 	if c.prompt != "dependent" {
 		t.Fatalf("continued prompt = %q", c.prompt)

@@ -6,7 +6,7 @@ Give each configured project a named topic in the owner's private Telegram chat.
 
 **First-release acceptance test:** With `cake` running and capacity set to one, open `cake-repl`, send a task, see why it is waiting, and withdraw it. The original `cake` task finishes normally. A person should be able to do this from their phone without looking up a command.
 
-**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. The rest of slice 1 — destination labels, the project picker, global-stop confirmation, and Telegram's command menu — remains.
+**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The rest of slice 1 — the project picker, global-stop confirmation, and Telegram's command menu — remains.
 
 ## First slice: command routing and visibility
 
@@ -17,6 +17,10 @@ The current routing and scheduler decision already describes optional topics and
 ## Current-first status
 
 `/status` now leads with the current project's state and next queued prompt, lists the other projects below, and treats `/queue` as an alias. Visible states are `working`, `summarizing context`, `paused after an error`, `N waiting`, and `ready`. Queue previews are flattened to one line and truncated to 60 characters. The view is computed from durable lane state and never calls Cake.
+
+## Destination labels
+
+When several projects are configured, project-addressed replies lead with `project · `: queue acknowledgements, project-control confirmations, errors, and assistant output. A single-project chat omits the label. The label is presentation only; routing still uses the durable reply index.
 
 ## What Trav sees
 
