@@ -82,7 +82,8 @@ command-target resolution above is unchanged.
 bound to a hash of the lanes, queues, and active turns shown, so changed work,
 a second tap, a newer request, or a restart invalidates the old buttons. This
 adds no stored-state field and does not change single-project `/stop`
-behavior. See `docs/multi-project-ux-plan.md`.
+behavior. See the README's conversation controls and
+`internal/bridge/project_flow_test.go`.
 
 ## Project topics and unresolved destinations
 
