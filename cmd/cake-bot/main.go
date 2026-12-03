@@ -504,12 +504,12 @@ func (s setupTelegram) DiscoverOwner(token string) (int64, error) {
 				seen[update.Message.From.ID] = true
 			}
 		}
-		switch len(seen) {
-		case 1:
+		switch {
+		case len(seen) == 1:
 			for id := range seen {
 				return id, nil
 			}
-		case 2:
+		case len(seen) > 1:
 			ids := make([]int64, 0, len(seen))
 			for id := range seen {
 				ids = append(ids, id)
