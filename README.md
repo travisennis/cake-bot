@@ -46,9 +46,13 @@ Conventional Commits.
 
 ## Upgrade from cake-telegram
 
-`cake-bot setup` detects a `.../cake-telegram` data directory and migrates it
-before writing or installing anything else. You can also run the migration on
-its own:
+For a normal upgrade, run `cake-bot setup` and skip `cake-bot migrate`.
+Setup detects a `.../cake-telegram` data directory and migrates it before
+writing or installing anything else, then reuses the migrated configuration
+and installs the renamed service without asking for the token again.
+
+Use the standalone migration only when you want to preview the move or
+separate the data move from service installation:
 
 ```sh
 cake-bot migrate -dry-run   # show the planned move
