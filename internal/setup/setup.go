@@ -323,6 +323,7 @@ func printNext(out io.Writer, cfg config.Config, paths Paths, service bool) {
 		}
 	} else {
 		fmt.Fprintln(out, "Service: not installed (run cake-bot service install later)")
+		fmt.Fprintf(out, "Run: cake-bot -config %q -token-file %q\n", paths.ConfigPath, paths.TokenPath)
 	}
 	fmt.Fprintln(out, "Open your bot in Telegram and send /status.")
 }

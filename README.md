@@ -332,9 +332,11 @@ cake-bot service restart
 ```
 
 On macOS the service log is `service.log` in the cake-bot configuration
-directory. On Linux use `journalctl --user -u cake-bot -f`. launchd and systemd
-do not source your shell startup files; add any environment variables cake
-needs to the service environment or use cake's normal stored credentials.
+directory. On Linux use `journalctl --user -u cake-bot -f`; to keep the user
+service running after logout, enable lingering with `loginctl enable-linger
+"$USER"`. launchd and systemd do not source your shell startup files; add any
+environment variables cake needs to the service environment or use cake's
+normal stored credentials.
 
 The generated service uses the path of the installed executable. Run
 `cake-bot service install` again after moving the binary or its configuration.
