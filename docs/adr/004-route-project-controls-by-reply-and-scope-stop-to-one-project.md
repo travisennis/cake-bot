@@ -75,5 +75,11 @@ project.
 The project picker is now implemented as `/project` and `/switch` inline
 callback buttons. It changes only the durable default project. The reply
 outbox persists button rows so a failed send can retry with its keyboard; the
-command-target resolution above is unchanged. See
-`docs/multi-project-ux-plan.md`.
+command-target resolution above is unchanged.
+
+`/stop all` and `/cancel all` now show the affected lanes and require a
+**Stop all projects** or **Keep working** callback. The confirmation token is
+bound to a hash of the lanes, queues, and active turns shown, so changed work,
+a second tap, a newer request, or a restart invalidates the old buttons. This
+adds no stored-state field and does not change single-project `/stop`
+behavior. See `docs/multi-project-ux-plan.md`.

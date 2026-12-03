@@ -305,6 +305,18 @@ func callbackUpdate(id, messageID int64, data string) telegram.Update {
 		Data:    data,
 	}}
 }
+func buttonData(t *testing.T, message sentMessage, label string) string {
+	t.Helper()
+	for _, row := range message.Buttons {
+		for _, button := range row {
+			if button.Text == label {
+				return button.CallbackData
+			}
+		}
+	}
+	t.Fatalf("message has no %q button: %#v", label, message.Buttons)
+	return ""
+}
 func disableCoalescing(b *Bridge) {
 	b.Config.Lanes.Coalesce = false
 }
@@ -369,7 +381,7 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 		"/status — current project first, other projects below",
 		"/queue — alias for /status",
 		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
-		"/stop [project|all] — stop lanes and clear queues (alias /cancel)",
+		"/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)",
 		"With several projects, project replies start with the project name.",
 	} {
 		if !strings.Contains(text, want) {
@@ -1578,6 +1590,17 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 	}
 
 	h.tg.updates <- []telegram.Update{update(8, "/cancel all")}
+	prompt := h.delivered(t, "Stop all projects?")
+	if !strings.Contains(prompt.Text, "a: working, 1 waiting") {
+		t.Fatalf("confirmation does not list affected work:\n%s", prompt.Text)
+	}
+	buttonData(t, prompt, "Keep working")
+	select {
+	case <-a1.canceled:
+		t.Fatal("/cancel all canceled before confirmation")
+	default:
+	}
+	h.tg.updates <- []telegram.Update{callbackUpdate(9, prompt.ID, buttonData(t, prompt, "Stop all projects"))}
 	waitClosed(t, a1.canceled)
 	h.sent(t, "Cancellation requested for all lanes")
 	h.stop(t)
@@ -1589,6 +1612,113 @@ func TestCancelScopesToOneLaneThenAllLanes(t *testing.T) {
 		if lane.Active != nil || len(lane.Pending) != 0 || lane.Held {
 			t.Fatalf("lane %s not cleared: %#v", name, lane)
 		}
+	}
+}
+
+func TestStopAllRequiresConfirmationAndKeepWorking(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, disableCoalescing)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1"), update(3, "a2")}
+	a1 := receive(t, h.r.calls)
+	h.sent(t, "a · Task queued.")
+	h.tg.updates <- []telegram.Update{update(4, "/project b"), update(5, "b1")}
+	h.sent(t, "b · Task queued.")
+
+	h.tg.updates <- []telegram.Update{update(6, "/stop all")}
+	prompt := h.delivered(t, "Stop all projects?")
+	for _, want := range []string{"a: working, 1 waiting", "b: 1 waiting"} {
+		if !strings.Contains(prompt.Text, want) {
+			t.Fatalf("confirmation missing %q:\n%s", want, prompt.Text)
+		}
+	}
+	if len(prompt.Buttons) != 1 || len(prompt.Buttons[0]) != 2 {
+		t.Fatalf("confirmation buttons = %#v", prompt.Buttons)
+	}
+	keepData := buttonData(t, prompt, "Keep working")
+	stopData := buttonData(t, prompt, "Stop all projects")
+	select {
+	case <-a1.canceled:
+		t.Fatal("/stop all canceled before confirmation")
+	default:
+	}
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(7, prompt.ID, keepData)}
+	h.sent(t, "Kept working. Nothing was stopped.")
+	select {
+	case <-a1.canceled:
+		t.Fatal("Keep working canceled the active task")
+	default:
+	}
+	h.tg.updates <- []telegram.Update{update(8, "/queue")}
+	h.sentAll(t, "Current project: b", "a: working, 1 waiting, next: a2", "b: 1 waiting, next: b1")
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(9, prompt.ID, stopData)}
+	h.sent(t, "That confirmation expired. Run /stop all again.")
+	select {
+	case <-a1.canceled:
+		t.Fatal("a used confirmation canceled work")
+	default:
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStopAllConfirmationRejectsChangedWork(t *testing.T) {
+	h := newHarnessProjects(t, []string{"a", "b"}, nil, "", nil, disableCoalescing)
+	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a1")}
+	a1 := receive(t, h.r.calls)
+	h.sent(t, "a · Task queued.")
+	h.tg.updates <- []telegram.Update{update(3, "/stop all")}
+	prompt := h.delivered(t, "Stop all projects?")
+	if !strings.Contains(prompt.Text, "a: working") {
+		t.Fatalf("confirmation does not list active work:\n%s", prompt.Text)
+	}
+
+	h.tg.updates <- []telegram.Update{update(4, "late work")}
+	h.sent(t, "a · Task queued.")
+	h.tg.updates <- []telegram.Update{callbackUpdate(5, prompt.ID, buttonData(t, prompt, "Stop all projects"))}
+	h.sent(t, "Work changed since the confirmation was shown. Nothing was stopped.")
+	select {
+	case <-a1.canceled:
+		t.Fatal("stale confirmation canceled active work")
+	default:
+	}
+
+	h.tg.updates <- []telegram.Update{update(6, "/stop all")}
+	fresh := h.delivered(t, "Stop all projects?")
+	if !strings.Contains(fresh.Text, "a: working, 1 waiting") {
+		t.Fatalf("fresh confirmation does not list queued work:\n%s", fresh.Text)
+	}
+	confirmData := buttonData(t, fresh, "Stop all projects")
+	h.tg.updates <- []telegram.Update{callbackUpdate(7, fresh.ID, confirmData)}
+	waitClosed(t, a1.canceled)
+	h.sent(t, "Cancellation requested for all lanes")
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(8, fresh.ID, confirmData)}
+	h.sent(t, "That confirmation expired. Run /stop all again.")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	for _, name := range []string{"a", "b"} {
+		lane := h.b.Store.Data.Lanes[name]
+		if lane.Active != nil || len(lane.Pending) != 0 || lane.Held {
+			t.Fatalf("lane %s not cleared: %#v", name, lane)
+		}
+	}
+}
+
+func TestStopAllCallbackWithUnknownTokenExpires(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{callbackUpdate(1, 900, "stop-all:c:deadbeef")}
+	h.sent(t, "That confirmation expired. Run /stop all again.")
+	if got := receive(t, h.tg.answered); got.Text != "Confirmation expired." {
+		t.Fatalf("callback answer = %q", got.Text)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
 	}
 }
 
@@ -1667,7 +1797,10 @@ func TestRestartRecoveryFromLaneState(t *testing.T) {
 func TestCancelAllExplicitAlias(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "/cancel all")}
-	h.sent(t, "No active task. All queues were cleared.")
+	message := h.delivered(t, "No active task or queued messages. Nothing to stop.")
+	if len(message.Buttons) != 0 {
+		t.Fatalf("no-work cancellation carried buttons: %#v", message.Buttons)
+	}
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)

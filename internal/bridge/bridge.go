@@ -2,6 +2,9 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -77,11 +80,17 @@ type deliveryResult struct {
 	messages []telegram.Message
 	err      error
 }
+type stopAllConfirmation struct {
+	token    string
+	snapshot string
+}
+
 type scheduler struct {
 	running    map[string]*jobRun
 	compacting map[string]*compactionRun
 	names      []string
 	next       int
+	stopAll    *stopAllConfirmation
 }
 
 // Run owns all state mutations. Network and cake workers communicate through channels.
@@ -695,6 +704,11 @@ const (
 	projectCallbackPrefix = "project:"
 	projectCallbackLimit  = 64
 	projectButtonsPerRow  = 2
+
+	stopAllCallbackPrefix = "stop-all:"
+	stopAllConfirmChoice  = "c"
+	stopAllKeepChoice     = "k"
+	stopAllTokenBytes     = 8
 )
 
 func projectPickerButtons(names []string) [][]state.Button {
@@ -727,6 +741,87 @@ func projectCallbackName(data string) (string, bool) {
 	return name, ok && name != ""
 }
 
+func newStopToken() (string, error) {
+	var raw [stopAllTokenBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func stopAllCallback(data string) (choice, token string, ok bool) {
+	rest, found := strings.CutPrefix(data, stopAllCallbackPrefix)
+	if !found {
+		return "", "", false
+	}
+	choice, token, found = strings.Cut(rest, ":")
+	if !found || token == "" || (choice != stopAllConfirmChoice && choice != stopAllKeepChoice) {
+		return "", "", false
+	}
+	return choice, token, true
+}
+
+// stopAllSignature binds a confirmation to the exact work shown. A changed
+// active turn, queue, or held lane invalidates the old buttons.
+func stopAllSignature(d *state.Data, s *scheduler) string {
+	h := sha256.New()
+	for _, name := range s.names {
+		lane := d.Lanes[name]
+		_, running := s.running[name]
+		_, compacting := s.compacting[name]
+		fmt.Fprintf(h, "name=%q;running=%t;compacting=%t;", name, running, compacting)
+		if lane == nil {
+			h.Write([]byte("lane=nil;"))
+			continue
+		}
+		fmt.Fprintf(h, "held=%t;lane_compacting=%t;active=%+v;pending=%+v;", lane.Held, lane.Compacting, lane.Active, lane.Pending)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func stopAllPrompt(d *state.Data, s *scheduler) (string, bool) {
+	lines := []string{"Stop all projects?"}
+	affected := 0
+	for _, name := range s.names {
+		lane := d.Lanes[name]
+		if lane == nil {
+			continue
+		}
+		status := laneStatus(lane)
+		if status == "ready" {
+			continue
+		}
+		affected++
+		lines = append(lines, name+": "+status)
+	}
+	if affected == 0 {
+		return "No active task or queued messages. Nothing to stop.", false
+	}
+	lines = append(lines, "This cancels active work and clears every queue. Completed work is not undone.")
+	return strings.Join(lines, "\n"), true
+}
+
+func (b *Bridge) requestStopAll(m *telegram.Message, d *state.Data, s *scheduler) {
+	s.stopAll = nil
+	text, ok := stopAllPrompt(d, s)
+	if !ok {
+		b.replyTo(m.Chat.ID, text, m.MessageID, "")
+		return
+	}
+	token, err := newStopToken()
+	if err != nil {
+		b.Logger.Printf("stop-all confirmation token failed: %v", err)
+		b.replyTo(m.Chat.ID, "Could not prepare the confirmation. Nothing was stopped.", m.MessageID, "")
+		return
+	}
+	s.stopAll = &stopAllConfirmation{token: token, snapshot: stopAllSignature(d, s)}
+	buttons := [][]state.Button{{
+		{Text: "Stop all projects", CallbackData: stopAllCallbackPrefix + stopAllConfirmChoice + ":" + token},
+		{Text: "Keep working", CallbackData: stopAllCallbackPrefix + stopAllKeepChoice + ":" + token},
+	}}
+	b.replyKeyboard(m.Chat.ID, text, m.MessageID, "", buttons)
+}
+
 func (b *Bridge) sendProjectPicker(m *telegram.Message, d *state.Data, s *scheduler) {
 	if len(s.names) == 1 {
 		b.replyTo(m.Chat.ID, "Current project: "+d.DefaultLane+"\nProjects: "+strings.Join(s.names, ", "), m.MessageID, "")
@@ -746,6 +841,15 @@ func callbackAllowed(cq *telegram.CallbackQuery, owner int64) bool {
 }
 
 func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery, d *state.Data, s *scheduler) {
+	if strings.HasPrefix(cq.Data, stopAllCallbackPrefix) {
+		choice, token, ok := stopAllCallback(cq.Data)
+		if !ok {
+			b.answerCallback(ctx, cq.ID, "Unknown confirmation action.")
+			return
+		}
+		b.handleStopAllCallback(ctx, cq, d, s, choice, token)
+		return
+	}
 	name, ok := projectCallbackName(cq.Data)
 	if !ok {
 		b.answerCallback(ctx, cq.ID, "Unknown picker action.")
@@ -758,6 +862,33 @@ func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery,
 	d.DefaultLane = name
 	b.replyTo(cq.Message.Chat.ID, "Default project set to "+b.Config.Projects[name]+". Queued work is unchanged.", cq.Message.MessageID, "")
 	b.answerCallback(ctx, cq.ID, "Switched to "+name+".")
+}
+
+func (b *Bridge) handleStopAllCallback(ctx context.Context, cq *telegram.CallbackQuery, d *state.Data, s *scheduler, choice, token string) {
+	pending := s.stopAll
+	if pending == nil || pending.token != token {
+		b.replyTo(cq.Message.Chat.ID, "That confirmation expired. Run /stop all again.", cq.Message.MessageID, "")
+		b.answerCallback(ctx, cq.ID, "Confirmation expired.")
+		return
+	}
+	s.stopAll = nil
+	if choice == stopAllKeepChoice {
+		b.replyTo(cq.Message.Chat.ID, "Kept working. Nothing was stopped.", cq.Message.MessageID, "")
+		b.answerCallback(ctx, cq.ID, "Nothing was stopped.")
+		return
+	}
+	if stopAllSignature(d, s) != pending.snapshot {
+		b.replyTo(cq.Message.Chat.ID, "Work changed since the confirmation was shown. Nothing was stopped. Run /stop all again.", cq.Message.MessageID, "")
+		b.answerCallback(ctx, cq.ID, "Work changed; nothing was stopped.")
+		return
+	}
+	active := b.cancelAll(d, s)
+	if active {
+		b.replyTo(cq.Message.Chat.ID, "Cancellation requested for all lanes; queued messages were cleared. Completed work is not undone.", cq.Message.MessageID, "")
+	} else {
+		b.replyTo(cq.Message.Chat.ID, "No active task. All queues were cleared.", cq.Message.MessageID, "")
+	}
+	b.answerCallback(ctx, cq.ID, "Stop requested for all projects.")
 }
 
 func (b *Bridge) answerCallback(ctx context.Context, id, text string) {
@@ -904,7 +1035,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 	command := strings.SplitN(fields[0], "@", 2)[0]
 	switch command {
 	case "/start", "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help\nWith several projects, project replies start with the project name.")
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/help — this help\nWith several projects, project replies start with the project name.")
 	case "/project", "/switch":
 		if len(fields) == 1 {
 			b.sendProjectPicker(m, d, s)
@@ -1011,12 +1142,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			return
 		}
 		if len(fields) == 2 && fields[1] == "all" {
-			active := b.cancelAll(d, s)
-			if active {
-				reply("Cancellation requested for all lanes; queued messages were cleared. Completed work is not undone.")
-			} else {
-				reply("No active task. All queues were cleared.")
-			}
+			b.requestStopAll(m, d, s)
 			return
 		}
 		target, ok := b.commandTarget(m, d, s, fieldArg(fields))

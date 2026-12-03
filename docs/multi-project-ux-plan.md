@@ -6,7 +6,7 @@ Give each configured project a named topic in the owner's private Telegram chat.
 
 **First-release acceptance test:** With `cake` running and capacity set to one, open `cake-repl`, send a task, see why it is waiting, and withdraw it. The original `cake` task finishes normally. A person should be able to do this from their phone without looking up a command.
 
-**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The inline project picker is implemented for `/project` and `/switch`. The rest of slice 1 — global-stop confirmation and Telegram's command menu — remains.
+**Status 2026-12-03:** Reply-routed `/new`, `/resume`, and `/stop` are implemented in [ADR-004](adr/004-route-project-controls-by-reply-and-scope-stop-to-one-project.md). Current-first `/status` with short queue previews and `/queue` as an alias is implemented. Destination labels for project-addressed replies are implemented. The inline project picker is implemented for `/project` and `/switch`. Global-stop confirmation is implemented for `/stop all` and `/cancel all`. The rest of slice 1 — Telegram's command menu — remains.
 
 ## First slice: command routing and visibility
 
@@ -26,6 +26,10 @@ When several projects are configured, project-addressed replies lead with `proje
 
 `/project` and `/switch` with no argument show the current project and an inline keyboard with one button per configured alias. A tap makes that project the durable default, replies with the resolved directory, and leaves every lane's queue and running turn untouched. The picker never invokes Cake. Callback buttons carry the alias, so a button for a project removed from the configuration is rejected. `/project <name>` and `/switch <name>` remain text shortcuts. A single-project chat lists that project without a redundant button.
 
+## Global-stop confirmation
+
+`/stop all` and `/cancel all` list the affected active, paused, and waiting work and send **Stop all projects** and **Keep working** buttons. The token is bound to a hash of the lanes, queues, and active turns shown. Confirming cancels active work and clears every queue; keeping leaves everything unchanged. A changed queue, a second tap, a newer `/stop all`, or a bridge restart makes the old buttons stale, and a stale tap changes nothing. No-work requests reply directly that there is nothing to stop. The confirmation never invokes Cake and is not persisted across a restart.
+
 ## What Trav sees
 
 | Situation | Interaction |
@@ -36,6 +40,7 @@ When several projects are configured, project-addressed replies lead with `proje
 | Several projects in a shared chat | Pin a compact **Current project · cake-repl** message with **Switch project**. Update it when switching. Label project replies so a late result from `cake` remains recognizable. |
 | Following up during a run | Acknowledge the source and update one receipt for the burst, e.g. “cake-repl · 3 follow-ups saved for the next turn.” If another project occupies the only slot, say “cake-repl is waiting for cake to finish.” |
 | Project pauses | “cake-repl paused after an error. Two messages are waiting.” Offer **Run 2 waiting messages**, **Discard 2 messages**, and **Details**. After a restart, explain that the interrupted task may have changed files. Running the waiting messages releases those follow-ups only. |
+| Global stop | `/stop all` lists the affected lanes and offers **Stop all projects** and **Keep working**. Confirming cancels active work and clears queues; a stale or repeated tap changes nothing. |
 
 ## Routing and command contract
 
