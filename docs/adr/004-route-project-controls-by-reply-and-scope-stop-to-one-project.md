@@ -11,7 +11,7 @@ ADR-002 assigned bare `/cancel` global scope and made `/project`, `/new`, and
 `/continue` default-lane controls. The command switch ran before reply and
 prefix routing, so a command replying to a result from another project still
 acted on the current project, while bare `/cancel` acted on every project.
-The multi-project UX plan makes project controls symmetric with task routing
+The multi-project UX work makes project controls symmetric with task routing
 so a person can follow and stop work from the project they are looking at.
 
 ## Decision Drivers
@@ -45,10 +45,10 @@ Help and user-facing failure text use `/resume` and `/stop` as the primary
 names and list `/continue` and `/cancel` as compatibility aliases.
 
 In the shared private chat, unbound messages and commands continue to use the
-current project. When topic mode is implemented, a bound topic will select its
-project before these rules. Topic mode, the project picker, and General's
-multi-project status view remain under the multi-project UX plan; this
-decision records the command scope that does not depend on them.
+current project. In topic mode, a bound topic selects its project before these
+rules. Topic mode, the project picker, and General's multi-project status view
+are implemented in the bridge and its workflow tests; this decision records
+the command scope.
 
 ## Consequences
 
