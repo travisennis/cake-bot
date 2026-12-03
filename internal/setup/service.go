@@ -58,6 +58,9 @@ func (s Service) installLaunchd(binary, configPath, tokenPath string) error {
 	if err := os.MkdirAll(s.Paths.LaunchAgentDir(), 0755); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(s.Paths.LogPath), 0700); err != nil {
+		return err
+	}
 	plist := renderLaunchAgent(s.Paths, binary, configPath, tokenPath, s.pathEnv())
 	if err := writeFileAtomic(s.Paths.LaunchAgentPath(), plist, 0644); err != nil {
 		return err
