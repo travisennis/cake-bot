@@ -473,6 +473,56 @@ func TestSetupInstallsService(t *testing.T) {
 	}
 }
 
+func TestSetupMigratesAndInstallsService(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	createLegacyInstall(t, paths, projectDir)
+	oldBinary := filepath.Join(paths.Home, "bin", "cake-telegram")
+	if err := os.MkdirAll(filepath.Dir(oldBinary), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldBinary, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(paths.Home, "bin", "cake-bot")
+	if err := os.WriteFile(binary, []byte("new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	commands := &fakeCommands{}
+	tg := &fakeTelegram{err: errors.New("must not call Telegram")}
+	var out strings.Builder
+	err := Run(Options{Paths: paths, Service: true, RemoveOldBinary: true}, Deps{
+		Out:        &out,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return binary, nil },
+		Telegram:   tg,
+		Commands:   commands,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg.verifyCalls != 0 || tg.ownerCalls != 0 {
+		t.Fatal("migrated setup contacted Telegram")
+	}
+	if _, err := os.Stat(paths.LaunchAgentPath()); err != nil {
+		t.Fatal("new service was not installed")
+	}
+	if _, err := os.Stat(paths.LegacyLaunchAgentPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("old service file still exists")
+	}
+	if _, err := os.Stat(oldBinary); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("old binary still exists")
+	}
+	if !commands.saw("launchctl bootout gui/") || !commands.saw("launchctl bootstrap gui/") {
+		t.Fatalf("commands = %v", commands.calls)
+	}
+	token, err := os.ReadFile(paths.TokenPath)
+	if err != nil || string(token) != "123:legacy" {
+		t.Fatalf("token = %q, %v", token, err)
+	}
+}
+
 func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
