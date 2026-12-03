@@ -364,11 +364,11 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 ## Verification
 
 ```sh
-just check
+just ci
 ```
 
 Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, and loading the example configuration. Setup, launchd/systemd service generation, and cake-telegram migration use temporary homes and fake command runners.
 
-`just check` also requires Python 3 and tests the copyable interaction hook for
+`just ci` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,
 and missing or empty instructions.
