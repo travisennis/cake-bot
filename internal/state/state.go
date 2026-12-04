@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 type Job struct {
@@ -109,6 +110,7 @@ type Choice struct {
 	Text      string            `json:"text,omitempty"`
 	Projects  []string          `json:"projects"`
 	Snapshots map[string]string `json:"snapshots,omitempty"`
+	CreatedAt int64             `json:"created_at,omitempty"`
 }
 
 type BurstReceipt struct {
@@ -117,7 +119,8 @@ type BurstReceipt struct {
 }
 
 type Data struct {
-	Choices map[string]Choice `json:"choices,omitempty"`
+	SchemaVersion int               `json:"schema_version"`
+	Choices       map[string]Choice `json:"choices,omitempty"`
 	// A zero thread ID records creation intent before contacting Telegram.
 	Topics          map[string]int64        `json:"topics,omitempty"`
 	BotID           int64                   `json:"bot_id,omitempty"`
@@ -165,7 +168,8 @@ func Open(path string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("lock state (another bridge may be running): %w", err)
 	}
-	s := &Store{path: path, lock: lock, Data: Data{Sessions: make(map[string]string)}}
+	s := &Store{path: path, lock: lock, Data: Data{SchemaVersion: CurrentSchemaVersion, Sessions: make(map[string]string)}}
+	migrated := false
 	f, err := openRegular(path, syscall.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -183,13 +187,29 @@ func Open(path string) (*Store, error) {
 		if bytes.Equal(bytes.TrimSpace(contents), []byte("null")) {
 			err = errors.New("state must be a JSON object")
 		} else {
-			d := json.NewDecoder(bytes.NewReader(contents))
-			d.DisallowUnknownFields()
-			err = d.Decode(&s.Data)
+			var version int
+			version, err = readSchemaVersion(contents)
 			if err == nil {
-				var extra any
-				if e := d.Decode(&extra); e != io.EOF {
-					err = errors.New("unexpected data after state object")
+				err = validateSchemaVersion(version)
+			}
+			if err == nil {
+				d := json.NewDecoder(bytes.NewReader(contents))
+				d.DisallowUnknownFields()
+				err = d.Decode(&s.Data)
+				if err == nil {
+					var extra any
+					if e := d.Decode(&extra); e != io.EOF {
+						err = errors.New("unexpected data after state object")
+					}
+				}
+				if err == nil && version < CurrentSchemaVersion {
+					if e := backupState(path, contents, version); e != nil {
+						err = fmt.Errorf("back up state before schema migration: %w", e)
+					}
+				}
+				if err == nil {
+					s.Data.SchemaVersion = CurrentSchemaVersion
+					migrated = version < CurrentSchemaVersion
 				}
 			}
 		}
@@ -201,6 +221,16 @@ func Open(path string) (*Store, error) {
 	if s.Data.Sessions == nil {
 		s.Data.Sessions = make(map[string]string)
 	}
+	now := time.Now()
+	if migrated {
+		for token, choice := range s.Data.Choices {
+			if choice.CreatedAt == 0 {
+				choice.CreatedAt = now.Unix()
+				s.Data.Choices[token] = choice
+			}
+		}
+	}
+	s.Data.Prune(now)
 	return s, nil
 }
 
@@ -229,6 +259,12 @@ func openRegular(path string, flags int) (*os.File, error) {
 func (s *Store) Save() error {
 	if s.lock == nil {
 		return errors.New("state store is closed")
+	}
+	if s.Data.SchemaVersion == 0 {
+		s.Data.SchemaVersion = CurrentSchemaVersion
+	}
+	if s.Data.SchemaVersion != CurrentSchemaVersion {
+		return fmt.Errorf("refuse to save state schema version %d; this release supports version %d", s.Data.SchemaVersion, CurrentSchemaVersion)
 	}
 	if info, err := os.Lstat(s.path); err == nil {
 		if !info.Mode().IsRegular() {
@@ -260,16 +296,7 @@ func (s *Store) Save() error {
 	if err = os.Rename(f.Name(), s.path); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = d.Sync()
-	closeErr = d.Close()
-	if err == nil {
-		err = closeErr
-	}
-	return err
+	return syncDir(dir)
 }
 
 func (s *Store) Close() error {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
@@ -150,7 +151,7 @@ func (b *Bridge) askDestination(m *telegram.Message, d *state.Data, updateID int
 		b.respond(m, "Could not prepare the picker. Please resend your message.", "", nil)
 		return
 	}
-	choice := state.Choice{UpdateID: updateID, MessageID: m.MessageID, ThreadID: m.MessageThreadID, Text: text, Command: command, Projects: names}
+	choice := state.Choice{UpdateID: updateID, MessageID: m.MessageID, ThreadID: m.MessageThreadID, Text: text, Command: command, Projects: names, CreatedAt: time.Now().Unix()}
 	var rows [][]state.Button
 	for i, name := range names {
 		label := "Send to " + name

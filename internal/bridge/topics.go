@@ -236,7 +236,9 @@ func (b *Bridge) updateDirectory(d *state.Data) {
 			return
 		}
 	}
-	d.Outbox = append(d.Outbox, r)
+	if err := b.enqueueReply(r); err != nil {
+		return
+	}
 }
 
 func (b *Bridge) prepareDelivery(d *state.Data, r *state.Reply) {
@@ -262,7 +264,7 @@ func (b *Bridge) finishDelivery(d *state.Data, r state.Reply, result deliveryRes
 	id := result.messages[0].MessageID
 	if r.Directory && d.DirectoryID != id {
 		d.DirectoryID = id
-		d.Outbox = append(d.Outbox, state.Reply{ChatID: r.ChatID, PinID: id})
+		b.enqueueReply(state.Reply{ChatID: r.ChatID, PinID: id})
 	}
 	if r.BurstID > 0 {
 		if d.Receipts == nil {

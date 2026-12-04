@@ -168,7 +168,7 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 func (b *Bridge) queueReceipt(m *telegram.Message, d *state.Data, s *scheduler, job state.Job, ack string) {
 	name := job.Project
 	if m.MessageID > 0 {
-		d.Outbox = append(d.Outbox, state.Reply{ChatID: m.Chat.ID, Project: name, ThreadID: m.MessageThreadID, ReceiptID: m.MessageID, ReplyToMessageID: m.MessageID, Text: b.projectLabel(name) + "Received."})
+		b.enqueueReply(state.Reply{ChatID: m.Chat.ID, Project: name, ThreadID: m.MessageThreadID, ReceiptID: m.MessageID, ReplyToMessageID: m.MessageID, Text: b.projectLabel(name) + "Received."})
 	}
 	pending := d.Lanes[name].Pending
 	first := len(pending) - 1
@@ -195,5 +195,5 @@ func (b *Bridge) queueReceipt(m *telegram.Message, d *state.Data, s *scheduler, 
 			}
 		}
 	}
-	d.Outbox = append(d.Outbox, r)
+	b.enqueueReply(r)
 }

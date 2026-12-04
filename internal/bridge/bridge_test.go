@@ -2459,3 +2459,31 @@ func TestCoalesceDisabledRunsEachMessageSeparately(t *testing.T) {
 		t.Fatal(h.err)
 	}
 }
+
+func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
+	var logs strings.Builder
+	store := &state.Store{Data: state.Data{
+		Outbox:        make([]state.Reply, state.OutboxLimit),
+		FailedReplies: []state.Reply{{ChatID: testOwner, Text: "saved output"}},
+	}}
+	b := &Bridge{
+		Config: config.Config{
+			OwnerID:        testOwner,
+			DefaultProject: "p",
+			Projects:       map[string]string{"p": t.TempDir()},
+			Routing:        config.Routing{Reply: true, Prefix: true},
+		},
+		Store:  store,
+		Logger: log.New(&logs, "", 0),
+	}
+	b.handle(update(1, "/retry"), &b.Store.Data, &scheduler{names: []string{"p"}})
+	if len(b.Store.Data.FailedReplies) != 1 || b.Store.Data.FailedReplies[0].Text != "saved output" {
+		t.Fatalf("failed replies = %#v", b.Store.Data.FailedReplies)
+	}
+	if len(b.Store.Data.Outbox) != state.OutboxLimit {
+		t.Fatalf("outbox length = %d", len(b.Store.Data.Outbox))
+	}
+	if !strings.Contains(logs.String(), "state outbox is full") {
+		t.Fatalf("overflow was not logged: %s", logs.String())
+	}
+}

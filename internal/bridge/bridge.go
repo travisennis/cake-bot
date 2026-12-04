@@ -164,7 +164,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if err := state.MigrateLanes(d, names, b.Config.DefaultProject); err != nil {
 		return err
 	}
-	d.TrimReplyIndex()
+	d.Prune(time.Now())
 	if err := b.setupTopics(ctx, d, names); err != nil {
 		return err
 	}
@@ -193,6 +193,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		}
 		b.jobFeedback(job, fmt.Sprintf("The bridge restarted during your previous task. It may have changed files. I will not repeat it automatically. Queued follow-ups were kept; the lane is held. Use /resume %s to resume them or /stop %s to drop them.", name, name), b.laneButtons(d, s, name))
 	}
+	d.Prune(time.Now())
 	if err := b.Store.Save(); err != nil {
 		return err
 	}
@@ -504,6 +505,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				d.FailedReplies = append(d.FailedReplies, *r)
 			}
 			d.PendingDelivery = nil
+			d.Prune(time.Now())
 			if err := b.Store.Save(); err != nil {
 				return err
 			}
@@ -842,6 +844,22 @@ func (b *Bridge) reply(chat int64, text string) {
 	b.replyTo(chat, text, 0, "")
 }
 
+func (b *Bridge) enqueueReply(reply state.Reply) error {
+	err := b.Store.Data.EnqueueReply(reply)
+	if err != nil && b.Logger != nil {
+		b.Logger.Printf("refusing Telegram reply: %v", err)
+	}
+	return err
+}
+
+func (b *Bridge) enqueueReplies(replies []state.Reply) error {
+	err := b.Store.Data.EnqueueReplies(replies)
+	if err != nil && b.Logger != nil {
+		b.Logger.Printf("refusing Telegram replies: %v", err)
+	}
+	return err
+}
+
 // projectLabel returns the visible destination for a project-addressed reply.
 // A single-project chat omits it because there is no ambiguity.
 func (b *Bridge) projectLabel(project string) string {
@@ -876,6 +894,7 @@ func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, thread
 	if parseMode == "HTML" {
 		chunks = telegram.SplitHTML(text)
 	}
+	replies := make([]state.Reply, 0, len(chunks))
 	for i, chunk := range chunks {
 		reply := state.Reply{
 			ChatID:           chat,
@@ -888,8 +907,9 @@ func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, thread
 		if i == 0 {
 			reply.Buttons = buttons
 		}
-		b.Store.Data.Outbox = append(b.Store.Data.Outbox, reply)
+		replies = append(replies, reply)
 	}
+	b.enqueueReplies(replies)
 }
 
 func (b *Bridge) sendReply(ctx context.Context, reply state.Reply) ([]telegram.Message, error) {
@@ -1287,9 +1307,12 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			}
 			affected[name] = ""
 		}
-		reply("Resending Telegram replies for " + strings.Join(projectNames(affected), ", ") + ". Uncertain deliveries may appear twice.")
-		d.Outbox = append(d.Outbox, d.FailedReplies...)
+		if err := b.enqueueReplies(d.FailedReplies); err != nil {
+			reply("Could not resend failed replies: the durable outbox is full. Wait for pending delivery, then retry.")
+			return
+		}
 		d.FailedReplies = nil
+		reply("Resending Telegram replies for " + strings.Join(projectNames(affected), ", ") + ". Uncertain deliveries may appear twice.")
 	default:
 		if strings.HasPrefix(text, "/") {
 			reply("Unknown command. Use /help.")

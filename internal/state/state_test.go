@@ -2,10 +2,14 @@ package state
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestPersistence(t *testing.T) {
@@ -18,13 +22,14 @@ func TestPersistence(t *testing.T) {
 		t.Fatal("nil sessions")
 	}
 	want := Data{
-		Offset:      42,
-		DefaultLane: "cake",
-		BotID:       9,
-		BotUsername: "fixture_bot",
-		Topics:      map[string]int64{"cake": 101},
-		Sessions:    map[string]string{"cake": "session"},
-		ReplyIndex:  []ReplyEntry{{MessageID: 900, Project: "cake"}},
+		SchemaVersion: CurrentSchemaVersion,
+		Offset:        42,
+		DefaultLane:   "cake",
+		BotID:         9,
+		BotUsername:   "fixture_bot",
+		Topics:        map[string]int64{"cake": 101},
+		Sessions:      map[string]string{"cake": "session"},
+		ReplyIndex:    []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{
 			"cake": {
 				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello"}},
@@ -284,7 +289,7 @@ func TestPreservesExistingParentPermissions(t *testing.T) {
 }
 
 func TestCorruptStateFailsClosed(t *testing.T) {
-	for _, contents := range []string{"", "{", "null", "[]", "{} {}", `{"offset":"bad"}`, `{"unknown":1}`} {
+	for _, contents := range []string{"", "{", "null", "[]", "{} {}", `{"offset":"bad"}`, `{"unknown":1}`, `{"schema_version":-1}`} {
 		t.Run(contents, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "state.json")
 			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -349,5 +354,354 @@ func TestOpenPreTopicLaneState(t *testing.T) {
 	job := d.Lanes["cake"].Pending[0]
 	if d.Offset != 91 || d.DefaultLane != "repl" || d.Sessions["repl"] != "session-b" || job.Prompt != "queued" || job.ThreadID != 0 || d.Outbox[0].Buttons[0][0].CallbackData != "project:cake" || d.FailedReplies[0].Text != "saved output" {
 		t.Fatalf("incomplete migration: %+v", d)
+	}
+}
+
+func TestOldSchemaIsBackedUpOnceAndMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	original := []byte(`{"offset":7,"sessions":{}}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Data.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("schema version = %d", s.Data.SchemaVersion)
+	}
+	backup := path + ".v0.bak"
+	got, err := os.ReadFile(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("backup = %q, want %q", got, original)
+	}
+	info, err := os.Stat(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("backup mode = %o", info.Mode().Perm())
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A later load must not replace the one-time backup.
+	if err := os.WriteFile(backup, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "keep" {
+		t.Fatalf("backup was replaced: %q, %v", got, err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(contents, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("persisted schema version = %d: %s", raw.SchemaVersion, contents)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Data.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("reloaded schema version = %d", s.Data.SchemaVersion)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "keep" {
+		t.Fatalf("migrated backup was replaced: %q, %v", got, err)
+	}
+}
+
+func TestOldSchemaChoicesStartTTLAtMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	const old = `{"choices":{"token":{"update_id":1,"message_id":2,"projects":["p"]}},"sessions":{}}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	choice, ok := s.Data.Choices["token"]
+	if !ok || choice.CreatedAt == 0 {
+		t.Fatalf("migrated choice = %#v", choice)
+	}
+}
+
+func TestFutureSchemaFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	contents := []byte(`{"schema_version":2,"future_field":true}`)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Fatal("future schema loaded")
+	} else if !strings.Contains(err.Error(), "newer than supported") || !strings.Contains(err.Error(), "upgrade cake-bot") {
+		t.Fatalf("future schema error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("future state was overwritten: %s", got)
+	}
+	if matches, err := filepath.Glob(path + ".v*.bak"); err != nil || len(matches) != 0 {
+		t.Fatalf("future state was backed up: %v, %v", matches, err)
+	}
+}
+
+func TestBackupFailureLeavesStateUntouched(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	contents := []byte(`{"offset":7,"sessions":{}}`)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".v0.bak", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Fatal("loaded without a usable backup")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("state changed after backup failure: %s", got)
+	}
+}
+
+func TestSaveRefusesUnsupportedSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Data.SchemaVersion = CurrentSchemaVersion + 1
+	if err := s.Save(); err == nil {
+		t.Fatal("saved unsupported schema")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsupported schema wrote state: %v", err)
+	}
+}
+
+func TestTrimChoicesExpiresAndDropsOldest(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	d := Data{Choices: map[string]Choice{
+		"fresh":   {CreatedAt: now.Add(-time.Minute).Unix()},
+		"expired": {CreatedAt: now.Add(-ChoiceTTL - time.Second).Unix()},
+		"legacy":  {},
+	}}
+	d.TrimChoices(now)
+	if len(d.Choices) != 1 {
+		t.Fatalf("choices = %#v", d.Choices)
+	}
+	if _, ok := d.Choices["fresh"]; !ok {
+		t.Fatal("fresh choice was pruned")
+	}
+
+	choices := make(map[string]Choice, ChoiceLimit+5)
+	for i := 0; i < ChoiceLimit+5; i++ {
+		choices[fmt.Sprintf("%03d", i)] = Choice{CreatedAt: now.Unix() + int64(i)}
+	}
+	d = Data{Choices: choices}
+	d.TrimChoices(now.Add(time.Duration(ChoiceLimit+5) * time.Second))
+	if len(d.Choices) != ChoiceLimit {
+		t.Fatalf("choice count = %d", len(d.Choices))
+	}
+	for i := 0; i < 5; i++ {
+		if _, ok := d.Choices[fmt.Sprintf("%03d", i)]; ok {
+			t.Fatalf("oldest choice %d survived", i)
+		}
+	}
+	if _, ok := d.Choices["005"]; !ok {
+		t.Fatal("first retained choice is missing")
+	}
+	if _, ok := d.Choices[fmt.Sprintf("%03d", ChoiceLimit+4)]; !ok {
+		t.Fatal("newest choice is missing")
+	}
+}
+
+func TestTrimFailedRepliesByCount(t *testing.T) {
+	d := Data{FailedReplies: make([]Reply, FailedReplyLimit+5)}
+	for i := range d.FailedReplies {
+		d.FailedReplies[i] = Reply{Text: fmt.Sprintf("failed-%03d", i)}
+	}
+	d.TrimFailedReplies()
+	if len(d.FailedReplies) != FailedReplyLimit {
+		t.Fatalf("failed reply count = %d", len(d.FailedReplies))
+	}
+	if d.FailedReplies[0].Text != "failed-005" || d.FailedReplies[len(d.FailedReplies)-1].Text != fmt.Sprintf("failed-%03d", FailedReplyLimit+4) {
+		t.Fatalf("failed replies were not trimmed oldest first: first=%q last=%q", d.FailedReplies[0].Text, d.FailedReplies[len(d.FailedReplies)-1].Text)
+	}
+}
+
+func TestTrimFailedRepliesByBytes(t *testing.T) {
+	d := Data{}
+	body := strings.Repeat("x", 300*1024)
+	for i := 0; i < 8; i++ {
+		d.FailedReplies = append(d.FailedReplies, Reply{Text: fmt.Sprintf("%d:%s", i, body)})
+	}
+	d.TrimFailedReplies()
+	total := 0
+	for _, reply := range d.FailedReplies {
+		total += replyBytes(reply)
+	}
+	if total > FailedReplyByteLimit {
+		t.Fatalf("failed reply bytes = %d", total)
+	}
+	if len(d.FailedReplies) == 0 || !strings.HasPrefix(d.FailedReplies[0].Text, "5:") || !strings.HasPrefix(d.FailedReplies[len(d.FailedReplies)-1].Text, "7:") {
+		t.Fatalf("failed replies were not trimmed oldest first: %d entries", len(d.FailedReplies))
+	}
+}
+
+func TestOutboxRejectsCountOverflow(t *testing.T) {
+	d := Data{}
+	for i := 0; i < OutboxLimit; i++ {
+		if err := d.EnqueueReply(Reply{Text: fmt.Sprintf("queued-%04d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := append([]Reply(nil), d.Outbox...)
+	err := d.EnqueueReply(Reply{Text: "overflow"})
+	if !errors.Is(err, ErrOutboxFull) || !strings.Contains(err.Error(), "outbox") {
+		t.Fatalf("overflow error = %v", err)
+	}
+	if !reflect.DeepEqual(d.Outbox, before) {
+		t.Fatal("outbox changed after refusal")
+	}
+}
+
+func TestOutboxRejectsOverflowAtomically(t *testing.T) {
+	d := Data{Outbox: make([]Reply, OutboxLimit-1)}
+	before := len(d.Outbox)
+	if err := d.EnqueueReplies([]Reply{{Text: "one"}, {Text: "two"}}); !errors.Is(err, ErrOutboxFull) {
+		t.Fatalf("bulk overflow error = %v", err)
+	}
+	if len(d.Outbox) != before {
+		t.Fatalf("partial outbox append: %d, want %d", len(d.Outbox), before)
+	}
+
+	d = Data{}
+	if err := d.EnqueueReply(Reply{Text: strings.Repeat("x", OutboxByteLimit)}); !errors.Is(err, ErrOutboxFull) {
+		t.Fatalf("byte overflow error = %v", err)
+	}
+	if len(d.Outbox) != 0 {
+		t.Fatal("byte overflow was partially admitted")
+	}
+}
+
+func TestPrunePreservesTerminalWork(t *testing.T) {
+	now := time.Now()
+	pending := Job{UpdateIDs: []int64{2}, ChatID: 1, Project: "p", Prompt: "queued"}
+	active := Job{UpdateIDs: []int64{1}, ChatID: 1, Project: "p", Prompt: "active"}
+	failed := &FailedJob{Job: Job{ChatID: 1, Project: "p", Prompt: "failed"}, Error: "boom", FailedAt: 10, SessionID: "s"}
+	pendingDelivery := Reply{ChatID: 1, Text: "delivering", Project: "p"}
+	d := Data{
+		Choices:         make(map[string]Choice),
+		FailedReplies:   make([]Reply, FailedReplyLimit+5),
+		ReplyIndex:      make([]ReplyEntry, ReplyIndexLimit+5),
+		Outbox:          make([]Reply, OutboxLimit+5),
+		PendingDelivery: &pendingDelivery,
+		Sessions:        map[string]string{"p": "session"},
+		Lanes: map[string]*Lane{"p": {
+			PauseID: 7,
+			Pending: []Job{pending},
+			Active:  &active,
+			Failed:  failed,
+			Held:    true,
+		}},
+	}
+	for i := 0; i < ChoiceLimit+5; i++ {
+		d.Choices[fmt.Sprintf("%03d", i)] = Choice{CreatedAt: now.Unix() + int64(i)}
+	}
+	for i := range d.FailedReplies {
+		d.FailedReplies[i] = Reply{Text: fmt.Sprintf("failed-%03d", i)}
+	}
+	for i := range d.ReplyIndex {
+		d.ReplyIndex[i] = ReplyEntry{MessageID: int64(i + 1), Project: "p"}
+	}
+	for i := range d.Outbox {
+		d.Outbox[i] = Reply{Text: fmt.Sprintf("outbox-%04d", i)}
+	}
+	lane := *d.Lanes["p"]
+	d.Prune(now.Add(time.Duration(ChoiceLimit+5) * time.Second))
+	if len(d.Choices) != ChoiceLimit || len(d.FailedReplies) != FailedReplyLimit || len(d.ReplyIndex) != ReplyIndexLimit {
+		t.Fatalf("bounded lengths = choices %d, failed %d, index %d", len(d.Choices), len(d.FailedReplies), len(d.ReplyIndex))
+	}
+	if len(d.Outbox) != OutboxLimit+5 {
+		t.Fatalf("outbox was pruned to %d", len(d.Outbox))
+	}
+	if !reflect.DeepEqual(*d.Lanes["p"], lane) {
+		t.Fatalf("lane changed: %#v", d.Lanes["p"])
+	}
+	if !reflect.DeepEqual(d.PendingDelivery, &pendingDelivery) {
+		t.Fatalf("pending delivery changed: %#v", d.PendingDelivery)
+	}
+}
+
+func TestOpenPrunesLoadedState(t *testing.T) {
+	now := time.Now()
+	d := Data{
+		SchemaVersion: CurrentSchemaVersion,
+		Sessions:      map[string]string{},
+		Choices: map[string]Choice{
+			"fresh":  {CreatedAt: now.Unix()},
+			"legacy": {},
+		},
+		FailedReplies: make([]Reply, FailedReplyLimit+5),
+		ReplyIndex:    make([]ReplyEntry, ReplyIndexLimit+5),
+		Outbox:        []Reply{{Text: "pending"}},
+	}
+	for i := range d.FailedReplies {
+		d.FailedReplies[i] = Reply{Text: fmt.Sprintf("failed-%03d", i)}
+	}
+	for i := range d.ReplyIndex {
+		d.ReplyIndex[i] = ReplyEntry{MessageID: int64(i + 1), Project: "p"}
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if len(s.Data.Choices) != 1 || len(s.Data.FailedReplies) != FailedReplyLimit || len(s.Data.ReplyIndex) != ReplyIndexLimit {
+		t.Fatalf("loaded lengths = choices %d, failed %d, index %d", len(s.Data.Choices), len(s.Data.FailedReplies), len(s.Data.ReplyIndex))
+	}
+	if len(s.Data.Outbox) != 1 || s.Data.Outbox[0].Text != "pending" {
+		t.Fatalf("outbox changed on load: %#v", s.Data.Outbox)
 	}
 }
