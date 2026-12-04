@@ -16,6 +16,9 @@
     "reply": true,
     "prefix": true
   },
+  "telemetry": {
+    "footer": true
+  },
   "compaction": {
     "enabled": false,
     "binary": "cake-compact",

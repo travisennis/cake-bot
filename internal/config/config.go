@@ -19,6 +19,12 @@ type Config struct {
 	Compaction     Compaction        `json:"compaction"`
 	Lanes          Lanes             `json:"lanes"`
 	Routing        Routing           `json:"routing"`
+	Telemetry      Telemetry         `json:"telemetry"`
+}
+
+// Telemetry controls the compact turn summary appended to replies.
+type Telemetry struct {
+	Footer bool `json:"footer"`
 }
 
 // Routing configures deterministic project selection for ordinary messages.
@@ -45,8 +51,9 @@ type Compaction struct {
 
 func Load(path string) (Config, error) {
 	c := Config{
-		Lanes:   Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
-		Routing: Routing{Reply: true, Prefix: true},
+		Lanes:     Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
+		Routing:   Routing{Reply: true, Prefix: true},
+		Telemetry: Telemetry{Footer: true},
 	}
 	f, err := os.Open(path)
 	if err != nil {

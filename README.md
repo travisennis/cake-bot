@@ -136,7 +136,7 @@ cake-bot -config "$CAKE_BOT_DIR/config.json" -show-config
 
 `-show-config` applies defaults and resolves project symlinks, then prints the
 configuration path, project aliases and paths, default project, cake binary,
-state path, lanes, routing, and compaction settings. It does not print
+state path, lanes, routing, telemetry, and compaction settings. It does not print
 `owner_id`, read the token, contact Telegram, or run cake. Use it to inspect the
 deployed configuration without opening the file.
 
@@ -193,7 +193,7 @@ cake to read it.
 | `/to cake <task>` | Send a single task to cake and keep the current selection |
 | `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
 | `/new cake` | Queue a fresh conversation in the named lane after its pending work |
-| `/status` | Show the current project first with its state and next queued prompt, then other projects; include failed/uncertain replies |
+| `/status` | Show the current project first with its state, next queued prompt, and last turn summary, then other projects; include failed/uncertain replies |
 | `/queue` | Alias for `/status` |
 | `/resume` | Release the replied-to project, or the default lane, if held and run its pending messages |
 | `/resume cake` | Release the named lane if held |
@@ -240,10 +240,15 @@ The optional blocks in `examples/config.json` show the defaults:
   "topics": "off",
   "reply": true,
   "prefix": true
+},
+"telemetry": {
+  "footer": true
 }
 ```
 
-`max_concurrent` and `max_pending_per_project` must be at least `1`. `coalesce` groups a queued burst into one turn; `false` runs one message per turn. `routing.reply` and `routing.prefix` enable project selection by reply metadata and alias prefix independently. Omit either block or any field to use the defaults shown.
+`max_concurrent` and `max_pending_per_project` must be at least `1`. `coalesce` groups a queued burst into one turn; `false` runs one message per turn. `routing.reply` and `routing.prefix` enable project selection by reply metadata and alias prefix independently. Omit any block or field to use the defaults shown.
+
+When `telemetry.footer` is true, a completed turn ends with one compact summary: elapsed time, turns, tool calls, token totals, and the resolved cake model. A turn with policy-denied tool calls also gets a warning naming the count and a bounded sample of labels. `/status` keeps the last turn summary per project even when the footer is disabled. These values are read from cake's `task_start` and `task_complete` records; the bridge never passes model, profile, or reasoning-effort overrides.
 
 ### Private project topics
 

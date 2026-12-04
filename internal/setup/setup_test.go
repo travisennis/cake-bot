@@ -99,6 +99,7 @@ func writeTestConfig(t *testing.T, path, statePath, projectDir string) {
 		StatePath:      statePath,
 		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
+		Telemetry:      config.Telemetry{Footer: true},
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -412,6 +413,9 @@ func TestSetupWritesPrivateConfig(t *testing.T) {
 	}
 	if !cfg.Lanes.Coalesce || cfg.Lanes.MaxConcurrent != 1 || cfg.Routing.Topics != "off" {
 		t.Fatalf("defaults = %+v %+v", cfg.Lanes, cfg.Routing)
+	}
+	if !cfg.Telemetry.Footer {
+		t.Fatal("telemetry footer must default to true")
 	}
 }
 

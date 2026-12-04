@@ -346,6 +346,10 @@ func (b *Bridge) Run(ctx context.Context) error {
 				text = ""
 			}
 			held := false
+			summary, hasSummary := summarizeTurn(got.result)
+			if !run.canceling && !got.result.Canceled && hasSummary {
+				lane.LastTurn = &summary
+			}
 			if got.result.Err != nil {
 				if text != "" {
 					text += "\n\n"
@@ -371,6 +375,15 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			if count := jobMessageCount(job); count > 1 && !run.streamed {
 				text = fmt.Sprintf("Handled %d queued messages as one turn.\n\n%s", count, text)
+			}
+			if !run.canceling && !got.result.Canceled {
+				if telemetry := b.turnTelemetry(got.result, summary, hasSummary); telemetry != "" {
+					if text == "" {
+						text = telemetry
+					} else {
+						text += "\n\n" + telemetry
+					}
+				}
 			}
 			if text != "" {
 				var buttons [][]state.Button
@@ -1326,6 +1339,11 @@ func statusLaneLine(name string, lane *state.Lane) string {
 	line := name + ": " + laneStatus(lane)
 	if lane != nil && len(lane.Pending) > 0 {
 		line += ", next: " + statusPreview(lane.Pending[0].Label())
+	}
+	if lane != nil && lane.LastTurn != nil {
+		if last := formatLastTurn(*lane.LastTurn); last != "" {
+			line += "\n  last: " + last
+		}
 	}
 	return line
 }

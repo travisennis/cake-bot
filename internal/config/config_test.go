@@ -102,6 +102,35 @@ func TestLoadRoutingDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadTelemetryDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	base := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q`, dir, filepath.Join(dir, "state.json"))
+	for _, tc := range []struct {
+		name   string
+		extra  string
+		footer bool
+	}{
+		{"omitted", "}", true},
+		{"empty object", `,"telemetry":{}}`, true},
+		{"explicit true", `,"telemetry":{"footer":true}}`, true},
+		{"explicit false", `,"telemetry":{"footer":false}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(base+tc.extra), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Telemetry.Footer != tc.footer {
+				t.Fatalf("telemetry = %+v, want footer=%t", c.Telemetry, tc.footer)
+			}
+		})
+	}
+}
+
 func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "config.json"))
 	if err != nil {
@@ -150,6 +179,9 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	}
 	if loaded.Lanes != wantLanes || loaded.Routing != (Routing{Topics: "off", Reply: true, Prefix: true}) {
 		t.Fatalf("loaded example lanes/routing = %+v %+v", loaded.Lanes, loaded.Routing)
+	}
+	if !loaded.Telemetry.Footer {
+		t.Fatal("example telemetry footer must default to true")
 	}
 }
 

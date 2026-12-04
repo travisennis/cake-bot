@@ -23,15 +23,43 @@ type Runner struct {
 	Env    []string
 }
 
+// Usage is the provider-reported token usage for one cake turn.
+type Usage struct {
+	InputTokens       uint64
+	CachedInputTokens uint64
+	OutputTokens      uint64
+	ReasoningTokens   uint64
+	TotalTokens       uint64
+}
+
 // Result is the terminal state of one cake turn. ExitCode is -1 when cake
 // never produced a process exit status. Stderr is bounded and trimmed.
 type Result struct {
-	SessionID string
-	Text      string
-	Stderr    string
-	ExitCode  int
-	Canceled  bool
-	Err       error
+	SessionID         string
+	Text              string
+	Stderr            string
+	ExitCode          int
+	Canceled          bool
+	Err               error
+	DurationMS        uint64
+	TurnCount         uint32
+	ToolCallCount     uint32
+	Usage             Usage
+	PermissionDenials []string
+	Model             string
+	ModelConfig       string
+}
+
+type usageRecord struct {
+	InputTokens        uint64 `json:"input_tokens"`
+	InputTokensDetails struct {
+		CachedTokens uint64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	OutputTokens        uint64 `json:"output_tokens"`
+	OutputTokensDetails struct {
+		ReasoningTokens uint64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
+	TotalTokens uint64 `json:"total_tokens"`
 }
 
 const (
@@ -154,14 +182,21 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 		scanner.Buffer(make([]byte, 64<<10), maxEvent)
 		for scanner.Scan() {
 			var event struct {
-				Type      string          `json:"type"`
-				SessionID string          `json:"session_id"`
-				Subtype   string          `json:"subtype"`
-				IsError   bool            `json:"is_error"`
-				Result    string          `json:"result"`
-				Role      string          `json:"role"`
-				Content   json.RawMessage `json:"content"`
-				Error     json.RawMessage `json:"error"`
+				Type              string          `json:"type"`
+				SessionID         string          `json:"session_id"`
+				Subtype           string          `json:"subtype"`
+				IsError           bool            `json:"is_error"`
+				Result            string          `json:"result"`
+				Role              string          `json:"role"`
+				Content           json.RawMessage `json:"content"`
+				Error             json.RawMessage `json:"error"`
+				DurationMS        uint64          `json:"duration_ms"`
+				TurnCount         uint32          `json:"turn_count"`
+				ToolCallCount     uint32          `json:"tool_call_count"`
+				Usage             usageRecord     `json:"usage"`
+				PermissionDenials []string        `json:"permission_denials"`
+				Model             string          `json:"model"`
+				ModelConfig       string          `json:"model_config"`
 			}
 			if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 				out.Err = fmt.Errorf("invalid cake stream: %w", err)
@@ -176,6 +211,8 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 					break
 				}
 				out.SessionID = event.SessionID
+				out.Model = event.Model
+				out.ModelConfig = event.ModelConfig
 				if onSession != nil {
 					if err := onSession(event.SessionID); err != nil {
 						out.Err = fmt.Errorf("persist cake session: %w", err)
@@ -213,6 +250,17 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 					out.SessionID = event.SessionID
 				}
 				out.Text = event.Result
+				out.DurationMS = event.DurationMS
+				out.TurnCount = event.TurnCount
+				out.ToolCallCount = event.ToolCallCount
+				out.Usage = Usage{
+					InputTokens:       event.Usage.InputTokens,
+					CachedInputTokens: event.Usage.InputTokensDetails.CachedTokens,
+					OutputTokens:      event.Usage.OutputTokens,
+					ReasoningTokens:   event.Usage.OutputTokensDetails.ReasoningTokens,
+					TotalTokens:       event.Usage.TotalTokens,
+				}
+				out.PermissionDenials = event.PermissionDenials
 				if event.IsError || event.Subtype != "success" {
 					detail := event.Result
 					if len(event.Error) > 0 && string(event.Error) != "null" {

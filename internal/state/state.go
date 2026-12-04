@@ -34,12 +34,29 @@ func (j Job) Label() string {
 	return j.Prompt
 }
 
+// TurnSummary is the bounded telemetry retained for the last completed turn.
+type TurnSummary struct {
+	DurationMS        uint64   `json:"duration_ms,omitempty"`
+	TurnCount         uint32   `json:"turn_count,omitempty"`
+	ToolCallCount     uint32   `json:"tool_call_count,omitempty"`
+	InputTokens       uint64   `json:"input_tokens,omitempty"`
+	CachedInputTokens uint64   `json:"cached_input_tokens,omitempty"`
+	OutputTokens      uint64   `json:"output_tokens,omitempty"`
+	ReasoningTokens   uint64   `json:"reasoning_tokens,omitempty"`
+	TotalTokens       uint64   `json:"total_tokens,omitempty"`
+	DenialCount       int      `json:"denial_count,omitempty"`
+	PermissionDenials []string `json:"permission_denials,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	ModelConfig       string   `json:"model_config,omitempty"`
+}
+
 type Lane struct {
-	PauseID    int64 `json:"pause_update_id,omitempty"`
-	Pending    []Job `json:"pending,omitempty"`
-	Active     *Job  `json:"active,omitempty"`
-	Compacting bool  `json:"compacting,omitempty"`
-	Held       bool  `json:"held,omitempty"`
+	PauseID    int64        `json:"pause_update_id,omitempty"`
+	Pending    []Job        `json:"pending,omitempty"`
+	Active     *Job         `json:"active,omitempty"`
+	LastTurn   *TurnSummary `json:"last_turn,omitempty"`
+	Compacting bool         `json:"compacting,omitempty"`
+	Held       bool         `json:"held,omitempty"`
 }
 
 type Button struct {

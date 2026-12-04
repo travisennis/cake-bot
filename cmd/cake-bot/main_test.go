@@ -37,6 +37,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		StatePath:      "/tmp/state.json",
 		Lanes:          config.Lanes{MaxConcurrent: 3, MaxPendingPerProject: 7, Coalesce: false},
 		Routing:        config.Routing{Topics: "off", Reply: false, Prefix: true},
+		Telemetry:      config.Telemetry{Footer: true},
 		Compaction:     config.Compaction{Enabled: true, Binary: "/opt/cake-compact", ThresholdPercent: 75, KeepTokens: 20000},
 	})
 	want := "config: /tmp/config.json\n" +
@@ -54,6 +55,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		"routing:\n  topics: off\n" +
 		"  reply: false\n" +
 		"  prefix: true\n" +
+		"telemetry:\n  footer: true\n" +
 		"compaction:\n" +
 		"  enabled: true\n" +
 		"  binary: /opt/cake-compact\n" +

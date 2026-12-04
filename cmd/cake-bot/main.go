@@ -254,6 +254,7 @@ func printConfig(w io.Writer, path string, cfg config.Config) {
 	fmt.Fprintf(w, "state_path: %s\n", cfg.StatePath)
 	fmt.Fprintf(w, "lanes:\n  max_concurrent: %d\n  max_pending_per_project: %d\n  coalesce: %t\n", cfg.Lanes.MaxConcurrent, cfg.Lanes.MaxPendingPerProject, cfg.Lanes.Coalesce)
 	fmt.Fprintf(w, "routing:\n  topics: %s\n  reply: %t\n  prefix: %t\n", cfg.Routing.Topics, cfg.Routing.Reply, cfg.Routing.Prefix)
+	fmt.Fprintf(w, "telemetry:\n  footer: %t\n", cfg.Telemetry.Footer)
 	fmt.Fprintf(w, "compaction:\n  enabled: %t\n  binary: %s\n  threshold_percent: %d\n  keep_tokens: %d\n", cfg.Compaction.Enabled, cfg.Compaction.Binary, cfg.Compaction.ThresholdPercent, cfg.Compaction.KeepTokens)
 }
 

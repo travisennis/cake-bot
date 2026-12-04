@@ -42,6 +42,38 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
+func TestRunCapturesTelemetry(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"telemetry","model":"provider/model","model_config":"deepseek-flash-max"}' \
+ '{"type":"message","role":"assistant","content":"done"}' \
+ '{"type":"task_complete","session_id":"telemetry","subtype":"success","result":"done","duration_ms":134000,"turn_count":12,"tool_call_count":34,"usage":{"input_tokens":18200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":1100,"output_tokens_details":{"reasoning_tokens":300},"total_tokens":19300},"permission_denials":["sandbox: write /tmp/x","hook: deny"]}'`)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	if got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got.Model != "provider/model" || got.ModelConfig != "deepseek-flash-max" {
+		t.Fatalf("model = %q / %q", got.Model, got.ModelConfig)
+	}
+	if got.DurationMS != 134000 || got.TurnCount != 12 || got.ToolCallCount != 34 {
+		t.Fatalf("counts = %+v", got)
+	}
+	wantUsage := Usage{InputTokens: 18200, CachedInputTokens: 1000, OutputTokens: 1100, ReasoningTokens: 300, TotalTokens: 19300}
+	if !reflect.DeepEqual(got.Usage, wantUsage) {
+		t.Fatalf("usage = %+v, want %+v", got.Usage, wantUsage)
+	}
+	if want := []string{"sandbox: write /tmp/x", "hook: deny"}; !reflect.DeepEqual(got.PermissionDenials, want) {
+		t.Fatalf("denials = %q, want %q", got.PermissionDenials, want)
+	}
+}
+
+func TestRunWithoutTelemetryLeavesZeroValues(t *testing.T) {
+	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"plain"}' '{"type":"task_complete","session_id":"plain","subtype":"success","result":"ok"}'`)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	if got.Err != nil || got.DurationMS != 0 || got.TurnCount != 0 || got.ToolCallCount != 0 || got.Usage != (Usage{}) || len(got.PermissionDenials) != 0 {
+		t.Fatalf("got %+v, want zero telemetry", got)
+	}
+}
+
 func TestRunUsesProvidedEnvironment(t *testing.T) {
 	r := fake(t, `test "$CUSTOM_ENV" = from-env || exit 12
  test -z "$TELEGRAM_BOT_TOKEN" || exit 13
