@@ -26,6 +26,12 @@ func TestPersistence(t *testing.T) {
 			"cake": {
 				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello"}},
 				Active:  &Job{UpdateIDs: []int64{41}, SourceMessageIDs: []int64{7}, ChatID: 1, Project: "cake", Prompt: "active"},
+				Failed: &FailedJob{
+					Job:       Job{UpdateIDs: []int64{40}, ChatID: 1, Project: "cake", Prompt: "failed"},
+					Error:     "boom",
+					FailedAt:  123,
+					SessionID: "old-session",
+				},
 			},
 			"other": {},
 		},

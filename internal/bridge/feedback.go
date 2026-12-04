@@ -36,7 +36,7 @@ func pendingLabel(n int) string {
 func actionKey(s *scheduler, lane *state.Lane, name, action string) string {
 	// The snapshot includes source update IDs and prompt edits, not just a count.
 	// Held feedback may be generated while the failed turn is still unwinding.
-	work := state.Lane{Pending: lane.Pending, Held: lane.Held, PauseID: lane.PauseID}
+	work := state.Lane{Pending: lane.Pending, Held: lane.Held, PauseID: lane.PauseID, Failed: lane.Failed}
 	return "lane:" + action + ":" + fmt.Sprintf("%x", digest(s.epoch+"|"+name+"|"+laneSnapshot(&work)))
 }
 
@@ -47,12 +47,18 @@ func (b *Bridge) laneButtons(d *state.Data, s *scheduler, name string) [][]state
 	add := func(label, action string) {
 		rows = append(rows, []state.Button{{Text: label, CallbackData: actionKey(s, lane, name, action)}})
 	}
+	if lane.Failed != nil {
+		add("Retry failed task", "retry")
+	}
 	if lane.Held {
 		label := "Resume project"
 		if n > 0 {
 			label = "Run " + pendingLabel(n)
 		}
 		add(label, "resume")
+	}
+	if lane.Failed != nil {
+		add("Discard failed task", "discard-failed")
 	}
 	if n > 0 {
 		verb := "Withdraw "
@@ -119,12 +125,35 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 			return true
 		}
 		count := len(lane.Pending)
-		if lane.Held && cq.Data == actionKey(s, lane, name, "resume") {
+		if lane.Failed != nil && cq.Data == actionKey(s, lane, name, "retry") {
+			if lane.Active != nil || lane.Compacting {
+				b.answerCallback(ctx, cq.ID, "Wait for the active work to finish before retrying.")
+				return true
+			}
+			failed := *lane.Failed
+			retry := failed.Job
+			retry.Retry = true
+			lane.Failed = nil
 			lane.Held = false
+			lane.Pending = append([]state.Job{retry}, lane.Pending...)
+			b.respondToProject(cq.Message, "Retrying the failed task. Completed changes are not undone; some work may be repeated.", name, nil)
+		} else if lane.Failed != nil && cq.Data == actionKey(s, lane, name, "discard-failed") {
+			lane.Failed = nil
+			if count == 0 {
+				lane.Held = false
+			}
+			text := "Discarded the failed task."
+			if count > 0 {
+				text += fmt.Sprintf(" %s still paused; use Run %s or Discard %s.", pendingLabel(count), pendingLabel(count), pendingLabel(count))
+			}
+			b.respondToProject(cq.Message, text, name, nil)
+		} else if lane.Held && cq.Data == actionKey(s, lane, name, "resume") {
+			lane.Held = false
+			lane.Failed = nil
 			b.respondToProject(cq.Message, fmt.Sprintf("Released %d waiting. The interrupted or failed task will not be repeated.", count), name, nil)
 		} else if count > 0 && cq.Data == actionKey(s, lane, name, "discard") {
 			lane.Pending = nil
-			lane.Held = false
+			lane.Held = lane.Failed != nil
 			b.respondToProject(cq.Message, "Withdrew "+pendingLabel(count)+".", name, nil)
 		} else {
 			continue

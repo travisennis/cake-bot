@@ -22,6 +22,7 @@ type Job struct {
 	Prompt           string  `json:"prompt"`
 	ReplyToMessageID int64   `json:"reply_to_message_id,omitempty"`
 	Kind             string  `json:"kind,omitempty"`
+	Retry            bool    `json:"retry,omitempty"`
 }
 
 // JobNew is a queued /new command. An empty Kind is an ordinary task.
@@ -32,6 +33,14 @@ func (j Job) Label() string {
 		return "/new"
 	}
 	return j.Prompt
+}
+
+// FailedJob is a turn that failed and can be retried without retyping its prompt.
+type FailedJob struct {
+	Job       Job    `json:"job"`
+	Error     string `json:"error,omitempty"`
+	FailedAt  int64  `json:"failed_at,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // TurnSummary is the bounded telemetry retained for the last completed turn.
@@ -55,6 +64,7 @@ type Lane struct {
 	Pending    []Job        `json:"pending,omitempty"`
 	Active     *Job         `json:"active,omitempty"`
 	LastTurn   *TurnSummary `json:"last_turn,omitempty"`
+	Failed     *FailedJob   `json:"failed,omitempty"`
 	Compacting bool         `json:"compacting,omitempty"`
 	Held       bool         `json:"held,omitempty"`
 }

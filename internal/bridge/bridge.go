@@ -351,6 +351,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if !run.canceling && !got.result.Canceled && hasSummary {
 				lane.LastTurn = &summary
 			}
+			if got.result.Err == nil && !got.result.Canceled {
+				lane.Failed = nil
+			}
 			if got.result.Err != nil {
 				if text != "" {
 					text += "\n\n"
@@ -367,8 +370,14 @@ func (b *Bridge) Run(ctx context.Context) error {
 					if len(job.UpdateIDs) > 0 {
 						lane.PauseID = job.UpdateIDs[0]
 					}
+					lane.Failed = &state.FailedJob{
+						Job:       job,
+						Error:     truncateRunes(got.result.Err.Error(), failedErrorRunes),
+						FailedAt:  time.Now().UnixNano(),
+						SessionID: sessionID,
+					}
 					held = true
-					text += fmt.Sprintf("\nPaused after a failed task. Use /resume %s to resume its queued messages or /stop %s to drop them.", job.Project, job.Project)
+					text += fmt.Sprintf("\nPaused after a failed task. Retry or discard it from the buttons. Use /resume %s to move on without retrying.", job.Project)
 				}
 			}
 			if text == "" && !run.streamed {
@@ -534,7 +543,7 @@ func (b *Bridge) takePending(lane *state.Lane) []state.Job {
 	count := 1
 	if b.Config.Lanes.Coalesce {
 		count = 0
-		for count < len(lane.Pending) && count < b.Config.Lanes.MaxPendingPerProject && lane.Pending[count].Kind == "" && lane.Pending[count].ThreadID == lane.Pending[0].ThreadID {
+		for count < len(lane.Pending) && count < b.Config.Lanes.MaxPendingPerProject && lane.Pending[count].Kind == "" && !lane.Pending[count].Retry && lane.Pending[count].ThreadID == lane.Pending[0].ThreadID {
 			count++
 		}
 		if count == 0 {
@@ -1104,6 +1113,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			for _, lane := range d.Lanes {
 				if lane.Held {
 					lane.Held = false
+					lane.Failed = nil
 					resumed++
 				}
 			}
@@ -1182,6 +1192,7 @@ func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, 
 			return
 		}
 		lane.Held = false
+		lane.Failed = nil
 		if len(lane.Pending) == 0 {
 			replyProject("Resumed. It has no pending messages.", target)
 		} else {
@@ -1361,6 +1372,12 @@ func statusLaneLine(name string, lane *state.Lane) string {
 	if lane != nil && len(lane.Pending) > 0 {
 		line += ", next: " + statusPreview(lane.Pending[0].Label())
 	}
+	if lane != nil && lane.Failed != nil {
+		line += "\n  failed: " + statusPreview(lane.Failed.Job.Label())
+		if detail := statusPreview(lane.Failed.Error); detail != "" {
+			line += " (" + detail + ")"
+		}
+	}
 	if lane != nil && lane.LastTurn != nil {
 		if last := formatLastTurn(*lane.LastTurn); last != "" {
 			line += "\n  last: " + last
@@ -1429,6 +1446,7 @@ func (b *Bridge) cancelLane(d *state.Data, s *scheduler, name string) bool {
 	if lane != nil {
 		lane.Pending = nil
 		lane.Held = false
+		lane.Failed = nil
 	}
 	return active
 }
