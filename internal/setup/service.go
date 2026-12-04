@@ -222,7 +222,10 @@ func renderLaunchAgent(p Paths, binary, configPath, tokenPath, pathEnv string) [
 	b.WriteString("<plist version=\"1.0\">\n<dict>\n")
 	fmt.Fprintf(&b, "  <key>Label</key><string>%s</string>\n", xmlEscape(p.Label))
 	b.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
-	for _, arg := range []string{binary, "-config", configPath, "-token-file", tokenPath} {
+	// Run through caffeinate so launchd keeps the host from idle-sleeping
+	// while the bridge is loaded. The -s assertion only applies on AC power;
+	// battery power and an explicit sleep still stop Telegram polling.
+	for _, arg := range []string{"/usr/bin/caffeinate", "-s", binary, "-config", configPath, "-token-file", tokenPath} {
 		fmt.Fprintf(&b, "    <string>%s</string>\n", xmlEscape(arg))
 	}
 	b.WriteString("  </array>\n")

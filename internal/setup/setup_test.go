@@ -256,6 +256,8 @@ func TestServiceLaunchAgentInstallAndUninstall(t *testing.T) {
 	content := string(data)
 	for _, want := range []string{
 		"<string>" + paths.Label + "</string>",
+		"<string>/usr/bin/caffeinate</string>",
+		"<string>-s</string>",
 		"<string>" + binary + "</string>",
 		"<string>" + paths.ConfigPath + "</string>",
 		"<string>" + paths.TokenPath + "</string>",
@@ -265,6 +267,12 @@ func TestServiceLaunchAgentInstallAndUninstall(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Fatalf("plist missing %q:\n%s", want, content)
 		}
+	}
+	caffeinate := strings.Index(content, "<string>/usr/bin/caffeinate</string>")
+	keepAwake := strings.Index(content, "<string>-s</string>")
+	bridge := strings.Index(content, "<string>"+binary+"</string>")
+	if caffeinate < 0 || keepAwake < caffeinate || bridge < keepAwake {
+		t.Fatalf("launch agent must run the bridge through caffeinate -s:\n%s", content)
 	}
 	if !commands.saw("launchctl bootstrap gui/501") {
 		t.Fatalf("bootstrap not run: %v", commands.calls)

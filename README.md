@@ -4,7 +4,7 @@ A personal Telegram front end for the [cake CLI](https://github.com/travisennis/
 
 The bridge schedules one cake process per turn in each project lane. Follow-ups use `--resume` with the saved session UUID, and a burst of messages queued while a lane is busy runs as one turn by default. After a clean turn it can run one `cake-compact` process to compact the conversation in place before the next turn starts. Cake keeps its configured model, tools, sandbox, project instructions, and skills. The bridge does not override model, profile, or reasoning settings.
 
-Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executable, and a Telegram bot token. Context compaction additionally requires `cake-compact`. There are no third-party Go dependencies. Your computer must be awake and online to work.
+Requires macOS or Linux, Go 1.25+ to build, an installed/configured cake executable, and a Telegram bot token. Context compaction additionally requires `cake-compact`. There are no third-party Go dependencies. Your computer must be awake and online to work; on AC power the installed macOS service prevents idle system sleep while the bridge runs.
 
 ## Install
 
@@ -317,6 +317,14 @@ launchd; on Linux it writes `$XDG_CONFIG_HOME/systemd/user/cake-bot.service`
 `systemctl --user`. The service runs the installed binary with the private
 config and token paths, starts at login, and restarts after an unexpected exit.
 
+On macOS the launchd job runs the bridge through `/usr/bin/caffeinate -s`.
+While the service is loaded and the Mac is on AC power, the system does not
+idle-sleep, so the bridge keeps polling Telegram; the display can still sleep.
+The assertion is released when the service stops. On battery power, after an
+explicit Sleep, or with the lid closed, macOS can still sleep and the bridge
+will not poll until the Mac wakes. Confirm the assertion with
+`pmset -g assertions | grep caffeinate`.
+
 Manage it with:
 
 ```sh
@@ -331,19 +339,22 @@ configuration. `service uninstall` stops and removes the service file but
 leaves configuration, token, state, and logs in place. Do not also enable a
 Homebrew `brew services` entry.
 
-After upgrading the Homebrew formula, restart the running service:
+After upgrading the Homebrew formula, reinstall the service so the generated
+service file is refreshed and the bridge restarts:
 
 ```sh
 brew upgrade travisennis/tap/cake-bot
-cake-bot service restart
+cake-bot service install
 ```
 
-For a source checkout, rebuild and reinstall before restarting:
+`service install` rewrites the launchd plist or systemd unit and restarts the
+service; pass `-config` and `-token-file` if you use non-default paths.
+
+For a source checkout, rebuild and reinstall the service:
 
 ```sh
 just install
-cake-bot service install   # if the installed path changed
-cake-bot service restart
+cake-bot service install
 ```
 
 On macOS the service log is `service.log` in the cake-bot configuration
