@@ -1,0 +1,64 @@
+# Recovery and delivery guarantees
+
+State uses private files, atomic writes with fsync, and a process-lifetime
+advisory lock. A second bridge using the same state file fails immediately. Use
+only one listener per bot token; Telegram polling conflicts if another instance
+is already polling or a webhook is configured.
+
+State files carry `schema_version: 1`. Before migrating an older file, the
+bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
+never overwrites an existing backup. A file from a newer schema fails startup
+with an actionable error and is left untouched. Destination pickers expire after
+24 hours and are capped at 100, oldest first. Failed or uncertain replies are
+capped at 200 entries or 1 MiB serialized, oldest first. The durable outbox
+accepts at most 1,000 replies or 4 MiB serialized; a reply that would exceed
+either cap is refused and logged instead of evicting pending delivery work.
+Pruning runs at load/startup and after delivery; queued jobs, active jobs,
+failed-task recovery state, and pending delivery are never pruned.
+
+Incoming update offsets and queued tasks are persisted together before polling
+acknowledges them. The active task is persisted before launch, and its session
+ID is saved when cake reports it. State records every project lane and its
+pending jobs. After a restart, an interrupted active task is reported, its lane
+is held, and its pending follow-ups are retained for `/resume` or `/stop`; the
+active task is **never automatically rerun**. If no active task was interrupted,
+pending lane work resumes. Already completed file changes remain. A hard kill of
+the bridge can leave its cake process alive; inspect local processes/work before
+restarting work in that case. Graceful shutdown waits for process cleanup.
+
+Replies are split into individually persisted chunks of at most 4096 UTF-16
+units; interactive replies may also carry an inline keyboard on the first
+chunk. Assistant Markdown is rendered as Telegram HTML by default, with a
+plain-text fallback; set `telegram.format` to `"plain"` to disable rendering.
+Each assistant message is added to the durable outbox before cake continues, so
+a restart can still deliver messages the turn already produced. Telegram
+rate-limit responses get bounded `retry_after`-aware retries on sends, edits,
+reactions, and pins, with per-chat pacing. Polling treats a 401 as fatal, backs
+off a 409 conflict, honors 429 `retry_after`, and uses jittered exponential
+backoff for transport and 5xx failures. Other failures or a crash during a send
+retain the chunk as failed/uncertain; `/status` shows the count and `/retry`
+explicitly resends it. Exactly-once delivery cannot be guaranteed after an
+ambiguous network failure, so retrying may duplicate a chunk. Earlier successful
+chunks are not replayed. A permanently rejected chunk also stays available for
+explicit retry; inspect the local state/logs when necessary.
+
+Ordinary pending lane work resumes after a restart if no task was interrupted
+and no lane was already held. A held lane waits for `/resume`; `/stop` drops its
+queue instead. Keep the private state file: deleting it loses conversation
+bindings, lane queues, and deduplication progress. Corrupt state fails closed.
+Telegram only retains unreceived updates for up to 24 hours. See the
+[Bot API](https://core.telegram.org/bots/api#getting-updates).
+
+The adapter forwards every non-empty assistant `message` record from stream-json
+and does not forward reasoning or tool logs. Function-call records contribute
+only the tool name to live status; their arguments and outputs are never
+decoded, stored, logged, or sent. It uses final `task_complete` output for the
+turn outcome and does not repeat text that was already delivered as the last
+assistant message. Event size is capped at 64 MiB, so unusually large stream
+events (such as embedded images) stop the run with an error. Cake's execution
+failures are checked in its final event even when its process exits zero. No new
+approval mechanism is introduced: cake's existing tool and sandbox policies
+remain in effect.
+
+For lane state and command behavior, see
+[conversation.md](conversation.md).
