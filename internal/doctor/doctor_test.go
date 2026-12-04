@@ -1,0 +1,379 @@
+package doctor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/setup"
+	"github.com/travisennis/cake-bot/internal/telegram"
+)
+
+const testToken = "123:fixture-secret"
+
+type fakeCommands struct {
+	err   error
+	calls []string
+}
+
+func (f *fakeCommands) Run(name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	return []byte("fixture status"), f.err
+}
+
+type fixture struct {
+	t          *testing.T
+	paths      setup.Paths
+	projectDir string
+	cfg        config.Config
+	commands   *fakeCommands
+	lookErrors map[string]error
+	envToken   string
+	network    bool
+	getMe      func(context.Context, string) (telegram.BotInfo, error)
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	configRoot := filepath.Join(root, "config")
+	dir := filepath.Join(configRoot, "cake-bot")
+	projectDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(projectDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{
+		t:          t,
+		projectDir: projectDir,
+		paths: setup.Paths{
+			Home:        filepath.Join(root, "home"),
+			ConfigRoot:  configRoot,
+			ConfigDir:   dir,
+			ConfigPath:  filepath.Join(dir, "config.json"),
+			TokenPath:   filepath.Join(dir, "bot-token"),
+			StatePath:   filepath.Join(dir, "state.json"),
+			LogPath:     filepath.Join(dir, "service.log"),
+			Label:       "com.travisennis.cake-bot",
+			LegacyLabel: "com.travisennis.cake-telegram",
+			Goos:        "darwin",
+		},
+		commands:   &fakeCommands{},
+		lookErrors: make(map[string]error),
+		cfg: config.Config{
+			OwnerID:        42,
+			Projects:       map[string]string{"cake": projectDir},
+			DefaultProject: "cake",
+			CakeBinary:     "/fixture/cake",
+			StatePath:      filepath.Join(dir, "state.json"),
+			Compaction:     config.Compaction{Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000},
+			Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
+			Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
+			Telemetry:      config.Telemetry{Footer: true},
+			Telegram:       config.Telegram{Format: "html"},
+		},
+	}
+	f.writeConfig()
+	if err := os.WriteFile(f.paths.TokenPath, []byte(testToken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.paths.EnvPath(), []byte("SECRET=value\nMODE=test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":1,"offset":3,"sessions":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) writeConfig() {
+	f.t.Helper()
+	data, err := json.MarshalIndent(f.cfg, "", "  ")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(f.paths.ConfigPath, append(data, '\n'), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) options() Options {
+	return Options{
+		Paths: f.paths,
+		Getenv: func(key string) string {
+			if key == "TELEGRAM_BOT_TOKEN" {
+				return f.envToken
+			}
+			return ""
+		},
+		LookPath: func(name string) (string, error) {
+			if err, ok := f.lookErrors[name]; ok {
+				return "", err
+			}
+			return "/resolved/" + strings.TrimPrefix(name, "/"), nil
+		},
+		Commands: f.commands,
+		UID:      501,
+		Network:  f.network,
+		GetMe:    f.getMe,
+	}
+}
+
+func (f *fixture) report() Report {
+	return Run(f.options())
+}
+
+func findCheck(report Report, name string) (Check, bool) {
+	for _, check := range report.Checks {
+		if check.Name == name {
+			return check, true
+		}
+	}
+	return Check{}, false
+}
+
+func render(t *testing.T, report Report, jsonOutput bool) string {
+	t.Helper()
+	var out bytes.Buffer
+	var err error
+	if jsonOutput {
+		err = WriteJSON(&out, report)
+	} else {
+		err = WriteText(&out, report)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestHealthyInstallation(t *testing.T) {
+	f := newFixture(t)
+	before, err := os.ReadFile(f.paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := f.report()
+	if report.Failed() {
+		t.Fatalf("healthy report failed: %s", render(t, report, false))
+	}
+	if report.Summary.OK != 9 || report.Summary.Warnings != 0 || report.Summary.Errors != 0 {
+		t.Fatalf("summary = %+v", report.Summary)
+	}
+	for _, name := range []string{"config", "project:cake", "default project", "cake", "compactor", "token", "env", "state", "service"} {
+		check, ok := findCheck(report, name)
+		if !ok || check.Status != StatusOK {
+			t.Fatalf("%s check = %+v, found %t", name, check, ok)
+		}
+	}
+	text := render(t, report, false)
+	if strings.Contains(text, testToken) || strings.Contains(text, "SECRET=value") {
+		t.Fatalf("report leaked a secret:\n%s", text)
+	}
+	if !strings.Contains(text, "summary: 9 ok, 0 warning(s), 0 error(s)") {
+		t.Fatalf("text output = %q", text)
+	}
+	jsonText := render(t, report, true)
+	if strings.Contains(jsonText, testToken) || strings.Contains(jsonText, "SECRET=value") {
+		t.Fatalf("JSON report leaked a secret:\n%s", jsonText)
+	}
+	var decoded Report
+	if err := json.Unmarshal([]byte(jsonText), &decoded); err != nil {
+		t.Fatalf("JSON report is invalid: %v", err)
+	}
+	if decoded.Summary != report.Summary || len(decoded.Checks) != len(report.Checks) {
+		t.Fatalf("decoded report = %+v", decoded)
+	}
+	after, err := os.ReadFile(f.paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("doctor rewrote state")
+	}
+}
+
+func TestMissingOrLooseFilesFail(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		check  string
+		want   string
+	}{
+		{name: "missing token", mutate: func(f *fixture) { os.Remove(f.paths.TokenPath) }, check: "token", want: "missing"},
+		{name: "loose token", mutate: func(f *fixture) { os.Chmod(f.paths.TokenPath, 0644) }, check: "token", want: "0600"},
+		{name: "missing env", mutate: func(f *fixture) { os.Remove(f.paths.EnvPath()) }, check: "env", want: "missing"},
+		{name: "loose env", mutate: func(f *fixture) { os.Chmod(f.paths.EnvPath(), 0644) }, check: "env", want: "0600"},
+		{name: "missing state", mutate: func(f *fixture) { os.Remove(f.paths.StatePath) }, check: "state", want: "missing"},
+		{name: "loose state", mutate: func(f *fixture) { os.Chmod(f.paths.StatePath, 0644) }, check: "state", want: "0600"},
+		{name: "future state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2}`), 0600) }, check: "state", want: "newer than supported"},
+		{name: "corrupt state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte("{"), 0600) }, check: "state", want: "read state"},
+		{name: "missing cake", mutate: func(f *fixture) { f.lookErrors["/fixture/cake"] = errors.New("not found") }, check: "cake", want: "not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			tt.mutate(f)
+			report := f.report()
+			check, ok := findCheck(report, tt.check)
+			if !ok {
+				t.Fatalf("no %s check: %+v", tt.check, report.Checks)
+			}
+			if check.Status != StatusError || !strings.Contains(check.Detail, tt.want) {
+				t.Fatalf("%s check = %+v, want error containing %q", tt.check, check, tt.want)
+			}
+			if !report.Failed() {
+				t.Fatal("report did not fail")
+			}
+			if text := render(t, report, false); strings.Contains(text, testToken) || strings.Contains(text, "SECRET=value") {
+				t.Fatalf("report leaked a secret:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestTokenSources(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Remove(f.paths.TokenPath); err != nil {
+		t.Fatal(err)
+	}
+	f.envToken = testToken
+	report := f.report()
+	check, ok := findCheck(report, "token")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, "TELEGRAM_BOT_TOKEN") {
+		t.Fatalf("environment token check = %+v, found %t", check, ok)
+	}
+	if strings.Contains(check.Detail, testToken) {
+		t.Fatal("environment token check leaked the value")
+	}
+
+	f = newFixture(t)
+	if err := os.Chmod(f.paths.TokenPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(t.TempDir(), "override-token")
+	if err := os.WriteFile(override, []byte(testToken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := f.options()
+	opts.TokenFile = override
+	report = Run(opts)
+	check, ok = findCheck(report, "token")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, override) {
+		t.Fatalf("explicit token check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatalf("explicit token override failed: %+v", report.Checks)
+	}
+}
+
+func TestLegacyStateIsWarning(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"offset":1,"sessions":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := f.report()
+	check, ok := findCheck(report, "state")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "schema 0") {
+		t.Fatalf("state check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("a supported legacy schema must not fail doctor")
+	}
+}
+
+func TestCompactorIsRequiredOnlyWhenEnabled(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.Compaction.Enabled = true
+	f.writeConfig()
+	f.lookErrors["cake-compact"] = errors.New("not found")
+	report := f.report()
+	check, ok := findCheck(report, "compactor")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "not found") {
+		t.Fatalf("compactor check = %+v, found %t", check, ok)
+	}
+}
+
+func TestServiceAndPlatformStatus(t *testing.T) {
+	f := newFixture(t)
+	f.commands.err = errors.New("not loaded")
+	report := f.report()
+	check, ok := findCheck(report, "service")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "not loaded") {
+		t.Fatalf("service check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("a stopped optional service must not fail doctor")
+	}
+
+	f = newFixture(t)
+	f.paths.Goos = "linux"
+	report = f.report()
+	check, ok = findCheck(report, "service")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, "active") {
+		t.Fatalf("service check = %+v, found %t", check, ok)
+	}
+	if !strings.Contains(strings.Join(f.commands.calls, "\n"), "systemctl --user status --no-pager cake-bot.service") {
+		t.Fatalf("service commands = %v", f.commands.calls)
+	}
+
+	f = newFixture(t)
+	f.paths.Goos = "windows"
+	report = f.report()
+	check, ok = findCheck(report, "service")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "unsupported") {
+		t.Fatalf("service check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("unsupported service status must not fail doctor")
+	}
+}
+
+func TestNetworkCheckIsOptIn(t *testing.T) {
+	f := newFixture(t)
+	calls := 0
+	f.getMe = func(context.Context, string) (telegram.BotInfo, error) {
+		calls++
+		return telegram.BotInfo{Username: "fixture_bot", HasTopicsEnabled: true}, nil
+	}
+	report := f.report()
+	if calls != 0 {
+		t.Fatalf("offline doctor called getMe %d times", calls)
+	}
+	if _, ok := findCheck(report, "telegram"); ok {
+		t.Fatal("offline doctor reported a network check")
+	}
+
+	f.network = true
+	report = f.report()
+	if calls != 1 {
+		t.Fatalf("network doctor called getMe %d times", calls)
+	}
+	check, ok := findCheck(report, "telegram")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, "@fixture_bot") {
+		t.Fatalf("telegram check = %+v, found %t", check, ok)
+	}
+	if strings.Contains(check.Detail, testToken) {
+		t.Fatal("telegram check leaked the token")
+	}
+
+	f.getMe = func(context.Context, string) (telegram.BotInfo, error) {
+		return telegram.BotInfo{}, errors.New("getMe failed")
+	}
+	report = f.report()
+	check, ok = findCheck(report, "telegram")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "getMe failed") {
+		t.Fatalf("telegram check = %+v, found %t", check, ok)
+	}
+	if !report.Failed() {
+		t.Fatal("a failed opt-in network check must fail doctor")
+	}
+}

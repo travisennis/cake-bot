@@ -21,6 +21,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/bridge"
 	"github.com/travisennis/cake-bot/internal/compact"
 	"github.com/travisennis/cake-bot/internal/config"
+	"github.com/travisennis/cake-bot/internal/doctor"
 	"github.com/travisennis/cake-bot/internal/envfile"
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/setup"
@@ -30,10 +31,14 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		log.Print(err)
+		if !errors.Is(err, errDoctorFailed) {
+			log.Print(err)
+		}
 		os.Exit(1)
 	}
 }
+
+var errDoctorFailed = errors.New("doctor found failed checks")
 
 func run() error {
 	if len(os.Args) > 1 {
@@ -44,6 +49,8 @@ func run() error {
 			return runMigrate(os.Args[2:])
 		case "service":
 			return runService(os.Args[2:])
+		case "doctor":
+			return runDoctor(os.Args[2:])
 		case "version":
 			printVersion(os.Stdout, currentBuildVersion())
 			return nil
@@ -331,6 +338,7 @@ func printUsage(w io.Writer) {
   cake-bot setup [flags]    configure the bridge and install its service
   cake-bot migrate [flags]  upgrade an existing cake-telegram installation
   cake-bot service <install|uninstall|restart|status>
+  cake-bot doctor [flags]   validate an installed bridge (offline by default)
   cake-bot version          print the build version
 
 Run "cake-bot -help" for bridge flags, or "cake-bot setup -help" for setup flags.`)
@@ -423,6 +431,51 @@ func runMigrate(args []string) error {
 	}
 	if migrated && !*dryRun {
 		fmt.Println("Next: run cake-bot setup to install the renamed service.")
+	}
+	return nil
+}
+
+func runDoctor(args []string) error {
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
+	tokenPath := fs.String("token-file", "", "private bot token file; defaults to the file beside the configuration unless TELEGRAM_BOT_TOKEN is set")
+	jsonOut := fs.Bool("json", false, "print the report as JSON")
+	network := fs.Bool("network", false, "also call Telegram getMe to check bot identity (network)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use cake-bot doctor -help")
+	}
+	paths.ConfigPath = *configPath
+	paths.TokenPath = filepath.Join(filepath.Dir(paths.ConfigPath), "bot-token")
+	report := doctor.Run(doctor.Options{
+		Paths:     paths,
+		TokenFile: *tokenPath,
+		Getenv:    os.Getenv,
+		LookPath:  exec.LookPath,
+		Commands:  setup.ExecCommands{},
+		UID:       os.Getuid(),
+		Network:   *network,
+	})
+	if *jsonOut {
+		err = doctor.WriteJSON(os.Stdout, report)
+	} else {
+		err = doctor.WriteText(os.Stdout, report)
+	}
+	if err != nil {
+		return err
+	}
+	if report.Failed() {
+		return errDoctorFailed
 	}
 	return nil
 }

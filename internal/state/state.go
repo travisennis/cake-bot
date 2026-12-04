@@ -2,7 +2,6 @@
 package state
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,34 +183,20 @@ func Open(path string) (*Store, error) {
 		err = closeErr
 	}
 	if err == nil {
-		if bytes.Equal(bytes.TrimSpace(contents), []byte("null")) {
-			err = errors.New("state must be a JSON object")
-		} else {
-			var version int
-			version, err = readSchemaVersion(contents)
-			if err == nil {
-				err = validateSchemaVersion(version)
-			}
-			if err == nil {
-				d := json.NewDecoder(bytes.NewReader(contents))
-				d.DisallowUnknownFields()
-				err = d.Decode(&s.Data)
-				if err == nil {
-					var extra any
-					if e := d.Decode(&extra); e != io.EOF {
-						err = errors.New("unexpected data after state object")
-					}
-				}
-				if err == nil && version < CurrentSchemaVersion {
-					if e := backupState(path, contents, version); e != nil {
-						err = fmt.Errorf("back up state before schema migration: %w", e)
-					}
-				}
-				if err == nil {
-					s.Data.SchemaVersion = CurrentSchemaVersion
-					migrated = version < CurrentSchemaVersion
+		var version int
+		var data Data
+		version, data, err = decodeState(contents)
+		if err == nil {
+			s.Data = data
+			if version < CurrentSchemaVersion {
+				if e := backupState(path, contents, version); e != nil {
+					err = fmt.Errorf("back up state before schema migration: %w", e)
 				}
 			}
+		}
+		if err == nil {
+			s.Data.SchemaVersion = CurrentSchemaVersion
+			migrated = version < CurrentSchemaVersion
 		}
 	}
 	if err != nil {

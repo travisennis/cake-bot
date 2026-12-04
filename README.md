@@ -115,6 +115,28 @@ standard locations yourself.
 
 ## Diagnostics
 
+Run `doctor` after an upgrade as the acceptance check for an installed bridge:
+
+```sh
+cake-bot doctor
+cake-bot doctor -json
+cake-bot doctor -network
+```
+
+`doctor` validates the configuration, project paths, default project, token and
+environment file permissions and sizes, cake and cake-compact resolution, state
+parsing and permissions, and the background service status. It exits nonzero
+when a required check fails; an inactive service and unsupported service
+manager are warnings so a foreground bridge still passes. A freshly configured
+host needs one bridge start so `state.json` exists. State is parsed without the
+bridge's exclusive lock and is never rewritten, chmodded, pruned, or migrated.
+
+Output never includes token values, provider keys, or full environment file
+contents: only paths, modes, sizes, and variable counts. `-json` prints a stable
+machine-readable report. The default is offline and does not run cake or contact
+Telegram; `-network` opts into a `getMe` identity check. Use `-config` or
+`-token-file` to inspect another installation.
+
 Validate or run the bridge in the foreground:
 
 ```sh
@@ -441,7 +463,7 @@ The adapter forwards every non-empty assistant `message` record from stream-json
 just ci
 ```
 
-Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, live typing and `/status` progress, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, loading the example configuration, private environment-file parsing and propagation, setup validation, and service liveness checks. Setup, launchd/systemd service generation, and cake-telegram migration use temporary homes and fake command runners.
+Tests use fake cake and cake-compact processes, fake runners, and local HTTP fixtures. They do not contact Telegram or run models. Tests require permission to bind a loopback port. Coverage includes authorization, reply/prefix routing, destination labels, the inline project picker, global-stop confirmation, Telegram command-menu registration and failure handling, project lanes, live typing and `/status` progress, coalescing and edited messages, queue/resume/stop behavior, restart recovery, state locking, subprocess cancellation, compaction triggering/gating/failure, response chunking, delivery failures, loading the example configuration, private environment-file parsing and propagation, setup validation, doctor acceptance reports, and service liveness checks. Setup, launchd/systemd service generation, and cake-telegram migration use temporary homes and fake command runners.
 
 `just ci` also requires Python 3 and tests the copyable interaction hook for
 new/resumed turns, instruction edits, channel/event filtering, invalid input,

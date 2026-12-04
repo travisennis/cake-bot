@@ -1,9 +1,11 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -26,6 +28,32 @@ func readSchemaVersion(contents []byte) (int, error) {
 		return 0, nil
 	}
 	return *header.Version, nil
+}
+
+// decodeState parses a state file exactly as the bridge does, without
+// locking, pruning, backing up, or writing it.
+func decodeState(contents []byte) (int, Data, error) {
+	var data Data
+	if bytes.Equal(bytes.TrimSpace(contents), []byte("null")) {
+		return 0, data, errors.New("state must be a JSON object")
+	}
+	version, err := readSchemaVersion(contents)
+	if err != nil {
+		return 0, data, err
+	}
+	if err := validateSchemaVersion(version); err != nil {
+		return 0, data, err
+	}
+	d := json.NewDecoder(bytes.NewReader(contents))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&data); err != nil {
+		return 0, data, err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return 0, data, errors.New("unexpected data after state object")
+	}
+	return version, data, nil
 }
 
 func validateSchemaVersion(version int) error {
