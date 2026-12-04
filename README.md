@@ -93,7 +93,9 @@ standard locations yourself.
    Stop any other polling bridge or webhook for the same bot first; Telegram
    allows only one `getUpdates` consumer. The current directory becomes the
    first project alias. Add more with `-project alias=/absolute/path`
-   (repeatable), or set a different default with `-default-project`. If `cake`
+   (repeatable), or set a different default with `-default-project`. Aliases
+   must be unique ignoring case, and each must resolve to a different directory
+   after symlinks; setup rejects collisions instead of merging lanes. If `cake`
    is not on `PATH`, pass `-cake /path/to/cake`.
 
    Setup writes the configuration, token, environment file, and state path
@@ -250,6 +252,8 @@ The optional blocks in `examples/config.json` show the defaults:
 ```
 
 `max_concurrent` and `max_pending_per_project` must be at least `1`. `coalesce` groups a queued burst into one turn; `false` runs one message per turn. `routing.reply` and `routing.prefix` enable project selection by reply metadata and alias prefix independently. Omit any block or field to use the defaults shown.
+
+Project aliases must be unique ignoring case, and each alias must resolve to a distinct directory after symlinks. Config load and setup reject collisions instead of merging lanes.
 
 When `telemetry.footer` is true, a completed turn ends with one compact summary: elapsed time, turns, tool calls, token totals, and the resolved cake model. A turn with policy-denied tool calls also gets a warning naming the count and a bounded sample of labels. `/status` keeps the last turn summary per project even when the footer is disabled. These values are read from cake's `task_start` and `task_complete` records; the bridge never passes model, profile, or reasoning-effort overrides.
 

@@ -423,6 +423,67 @@ func TestSetupWritesPrivateConfig(t *testing.T) {
 	}
 }
 
+func TestResolveProjectsRejectsExactDuplicateAliases(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	_, _, err := resolveProjects(Options{
+		Projects: []Project{{Alias: "one", Path: first}, {Alias: "one", Path: second}},
+	}, Deps{})
+	if err == nil || !strings.Contains(err.Error(), `duplicate project alias "one"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestResolveProjectsRejectsCaseOnlyAliases(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	_, _, err := resolveProjects(Options{
+		Projects: []Project{{Alias: "one", Path: first}, {Alias: "One", Path: second}},
+	}, Deps{})
+	if err == nil {
+		t.Fatal("expected a case-only alias collision")
+	}
+	for _, want := range []string{`"one"`, `"One"`, "differ only by case"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestResolveProjectsRejectsDuplicateResolvedPaths(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "linked-project")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, _, err := resolveProjects(Options{
+		Projects: []Project{{Alias: "one", Path: target}, {Alias: "two", Path: link}},
+	}, Deps{})
+	if err == nil {
+		t.Fatal("expected duplicate resolved project paths")
+	}
+	for _, want := range []string{`"one"`, `"two"`, "resolve to the same directory"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestResolveProjectsAllowsDistinctAliasesAndPaths(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	projects, defaultProject, err := resolveProjects(Options{
+		Projects:       []Project{{Alias: "one", Path: first}, {Alias: "Two", Path: second}},
+		DefaultProject: "Two",
+	}, Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 2 || defaultProject != "Two" {
+		t.Fatalf("projects = %v default = %q", projects, defaultProject)
+	}
+}
+
 func TestSetupUsesProjectFlagsAndOwner(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	first := t.TempDir()

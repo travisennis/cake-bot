@@ -303,6 +303,14 @@ func resolveProjects(opts Options, deps Deps) (map[string]string, string, error)
 		if _, exists := projects[alias]; exists {
 			return nil, "", fmt.Errorf("duplicate project alias %q", alias)
 		}
+		for _, existing := range order {
+			if strings.EqualFold(existing, alias) {
+				return nil, "", fmt.Errorf("project aliases %q and %q differ only by case", existing, alias)
+			}
+			if projects[existing] == resolved {
+				return nil, "", fmt.Errorf("project aliases %q and %q resolve to the same directory %s", existing, alias, resolved)
+			}
+		}
 		projects[alias] = resolved
 		order = append(order, alias)
 	}

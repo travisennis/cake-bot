@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,64 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("error = %v", err)
 			}
 		})
+	}
+}
+
+func TestLoadRejectsCaseOnlyProjectAliases(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	path := writeConfigForTest(t, Config{
+		OwnerID:        123,
+		Projects:       map[string]string{"cake": first, "Cake": second},
+		DefaultProject: "cake",
+	})
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected a case-only alias collision")
+	}
+	for _, want := range []string{`"Cake"`, `"cake"`, "differ only by case"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestLoadRejectsDuplicateResolvedProjectPaths(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "linked-project")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := writeConfigForTest(t, Config{
+		OwnerID:        123,
+		Projects:       map[string]string{"one": target, "two": link},
+		DefaultProject: "one",
+	})
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected duplicate resolved project paths")
+	}
+	for _, want := range []string{`"one"`, `"two"`, "resolve to the same directory"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestLoadAllowsDistinctAliasesAndPaths(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	path := writeConfigForTest(t, Config{
+		OwnerID:        123,
+		Projects:       map[string]string{"cake": first, "Cake-Repl": second},
+		DefaultProject: "cake",
+	})
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Projects) != 2 {
+		t.Fatalf("projects = %v, want 2", loaded.Projects)
 	}
 }
 
@@ -217,6 +276,29 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	if loaded.Telegram.Format != "html" {
 		t.Fatalf("example telegram format = %q, want html", loaded.Telegram.Format)
 	}
+}
+
+func writeConfigForTest(t *testing.T, cfg Config) string {
+	t.Helper()
+	dir := t.TempDir()
+	if cfg.StatePath == "" {
+		cfg.StatePath = filepath.Join(dir, "state.json")
+	}
+	if cfg.Lanes.MaxConcurrent == 0 {
+		cfg.Lanes.MaxConcurrent = 1
+	}
+	if cfg.Lanes.MaxPendingPerProject == 0 {
+		cfg.Lanes.MaxPendingPerProject = 20
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestLoadCompactionDefaults(t *testing.T) {

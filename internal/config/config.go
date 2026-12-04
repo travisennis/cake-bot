@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 )
 
 type Config struct {
@@ -94,10 +96,22 @@ func Load(path string) (Config, error) {
 		return c, errors.New("configure at least one project")
 	}
 	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	for name, path := range c.Projects {
+	aliases := make([]string, 0, len(c.Projects))
+	for name := range c.Projects {
+		aliases = append(aliases, name)
+	}
+	sort.Strings(aliases)
+	resolvedPaths := make(map[string]string, len(aliases))
+	for i, name := range aliases {
 		if !valid.MatchString(name) {
 			return c, fmt.Errorf("invalid project alias %q", name)
 		}
+		for _, other := range aliases[:i] {
+			if strings.EqualFold(other, name) {
+				return c, fmt.Errorf("project aliases %q and %q differ only by case", other, name)
+			}
+		}
+		path := c.Projects[name]
 		if !filepath.IsAbs(path) {
 			return c, fmt.Errorf("project %s requires an absolute directory", name)
 		}
@@ -112,6 +126,10 @@ func Load(path string) (Config, error) {
 		if !info.IsDir() {
 			return c, fmt.Errorf("project %s is not a directory", name)
 		}
+		if other, ok := resolvedPaths[resolved]; ok {
+			return c, fmt.Errorf("project aliases %q and %q resolve to the same directory %s", other, name, resolved)
+		}
+		resolvedPaths[resolved] = name
 		c.Projects[name] = resolved
 	}
 	if _, ok := c.Projects[c.DefaultProject]; !ok {
