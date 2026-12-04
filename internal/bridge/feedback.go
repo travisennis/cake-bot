@@ -76,14 +76,14 @@ func (b *Bridge) showStatus(m *telegram.Message, d *state.Data, s *scheduler, to
 	var text string
 	if name == "" {
 		name = d.DefaultLane
-		text = statusText(d, s.names)
+		text = statusText(d, s)
 		for _, n := range s.names {
 			if why := waitReason(d, s, n, b.Config.Lanes.MaxConcurrent); why != "" {
 				text += "\n" + why
 			}
 		}
 	} else {
-		text = statusLaneLine(name, d.Lanes[name])
+		text = statusLaneLine(name, d.Lanes[name], s.running[name])
 		if why := waitReason(d, s, name, b.Config.Lanes.MaxConcurrent); why != "" {
 			text += "\n" + why
 		}
@@ -106,7 +106,7 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 		b.answerCallback(ctx, cq.ID, "")
 		return true
 	case "overview":
-		b.respond(cq.Message, statusText(d, s.names), "", nil)
+		b.respond(cq.Message, statusText(d, s), "", nil)
 		b.answerCallback(ctx, cq.ID, "")
 		return true
 	}
@@ -120,7 +120,7 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 			if session == "" {
 				session = "fresh conversation"
 			}
-			b.respondToProject(cq.Message, fmt.Sprintf("%s\nSession: %s\nRunning: %d of %d", statusLaneLine(name, lane), session, len(s.running), b.Config.Lanes.MaxConcurrent), name, nil)
+			b.respondToProject(cq.Message, fmt.Sprintf("%s\nSession: %s\nRunning: %d of %d", statusLaneLine(name, lane, s.running[name]), session, len(s.running), b.Config.Lanes.MaxConcurrent), name, nil)
 			b.answerCallback(ctx, cq.ID, "")
 			return true
 		}

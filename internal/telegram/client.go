@@ -278,6 +278,20 @@ func (c *Client) SetMyCommands(ctx context.Context, chatID int64, commands []Bot
 	return err
 }
 
+// SendChatAction reports activity without sending a message. A positive
+// threadID targets one forum topic.
+func (c *Client) SendChatAction(ctx context.Context, chatID, threadID int64, action string) error {
+	if chatID <= 0 {
+		return errors.New("invalid Telegram chat id")
+	}
+	_, err := c.call(ctx, "sendChatAction", struct {
+		ChatID   int64  `json:"chat_id"`
+		Action   string `json:"action"`
+		ThreadID int64  `json:"message_thread_id,omitempty"`
+	}{chatID, action, threadID})
+	return err
+}
+
 // SendMessage sends text in Telegram-sized chunks and returns the delivered
 // messages. replyToMessageID, when positive, threads the first and subsequent
 // chunks to that message.

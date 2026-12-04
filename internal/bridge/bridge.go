@@ -11,6 +11,7 @@ import (
 	mathrand "math/rand/v2"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/travisennis/cake-bot/internal/compact"
@@ -30,6 +31,7 @@ type Telegram interface {
 	GetUpdates(context.Context, int64) ([]telegram.Update, error)
 	AnswerCallbackQuery(context.Context, string, string) error
 	SetMyCommands(context.Context, int64, []telegram.BotCommand) error
+	SendChatAction(context.Context, int64, int64, string) error
 }
 
 // primaryCommands is the owner's Telegram command menu. Compatibility aliases
@@ -45,7 +47,7 @@ var primaryCommands = []telegram.BotCommand{
 }
 
 type Runner interface {
-	Run(context.Context, string, string, string, func(string) error, func(string) error) runner.Result
+	Run(context.Context, string, string, string, func(string) error, func(string) error, func(string) error) runner.Result
 }
 type Compactor interface {
 	Compact(context.Context, compact.Options) compact.Result
@@ -60,6 +62,8 @@ type Bridge struct {
 	EnvPath   string
 	Logger    *log.Logger
 	topicBot  string
+
+	typingInterval time.Duration
 }
 type batch struct {
 	updates []telegram.Update
@@ -75,15 +79,23 @@ type messageEvent struct {
 	text string
 	ack  chan error
 }
+type toolEvent struct {
+	lane string
+	name string
+	ack  chan error
+}
 type jobRun struct {
-	lane        string
-	job         state.Job
-	ctx         context.Context
-	cancel      context.CancelFunc
-	canceling   bool
-	interrupted bool
-	streamed    bool
-	lastText    string
+	lane         string
+	job          state.Job
+	ctx          context.Context
+	cancel       context.CancelFunc
+	typingCancel context.CancelFunc
+	startedAt    time.Time
+	lastTool     string
+	canceling    bool
+	interrupted  bool
+	streamed     bool
+	lastText     string
 }
 type compactionRun struct {
 	lane      string
@@ -114,6 +126,7 @@ type scheduler struct {
 	next       int
 	stopAll    *stopAllConfirmation
 	epoch      string
+	typing     sync.WaitGroup
 }
 
 // Run owns all state mutations. Network and cake workers communicate through channels.
@@ -194,6 +207,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	compactions := make(chan compactionResult)
 	sessions := make(chan sessionRequest)
 	messages := make(chan messageEvent)
+	tools := make(chan toolEvent)
 	deliveries := make(chan deliveryResult, 1)
 	sending, stopping := false, false
 	defer func() {
@@ -213,6 +227,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		if sending {
 			<-deliveries
 		}
+		s.typing.Wait()
 	}()
 	done := ctx.Done()
 	for {
@@ -222,7 +237,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			s.interrupt()
 		}
 		if !stopping {
-			if err := b.schedule(workCtx, d, s, sessions, messages, results); err != nil {
+			if err := b.schedule(workCtx, d, s, sessions, messages, tools, results); err != nil {
 				return err
 			}
 		}
@@ -294,6 +309,18 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+		case ev := <-tools:
+			run := s.running[ev.lane]
+			if run == nil {
+				ev.ack <- fmt.Errorf("tool event for inactive lane %q", ev.lane)
+				continue
+			}
+			if stopping || run.canceling || run.interrupted {
+				ev.ack <- nil
+				continue
+			}
+			run.lastTool = statusPreview(ev.name)
+			ev.ack <- nil
 		case ev := <-messages:
 			run := s.running[ev.lane]
 			if run == nil {
@@ -323,6 +350,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if run == nil {
 				return fmt.Errorf("runner completed for inactive lane %q", got.lane)
 			}
+			run.stopTyping()
 			delete(s.running, got.lane)
 			lane := d.Lanes[got.lane]
 			if lane == nil || lane.Active == nil {
@@ -482,10 +510,48 @@ func (b *Bridge) Run(ctx context.Context) error {
 	}
 }
 
+const defaultTypingInterval = 4 * time.Second
+
+func (b *Bridge) typingEvery() time.Duration {
+	if b.typingInterval > 0 {
+		return b.typingInterval
+	}
+	return defaultTypingInterval
+}
+
+func (b *Bridge) typeWhileActive(ctx context.Context, run *jobRun) {
+	logged := false
+	send := func() {
+		err := b.Telegram.SendChatAction(ctx, run.job.ChatID, run.job.ThreadID, "typing")
+		if err != nil && ctx.Err() == nil && !logged {
+			b.Logger.Printf("typing action for project %s failed: %v", run.lane, err)
+			logged = true
+		}
+	}
+	send()
+	ticker := time.NewTicker(b.typingEvery())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
+}
+
+func (r *jobRun) stopTyping() {
+	if r.typingCancel != nil {
+		r.typingCancel()
+		r.typingCancel = nil
+	}
+}
+
 // schedule processes queued /new barriers and starts ready prompt jobs. The
 // scheduler keeps at most one job per lane and at most the configured global
 // cap, choosing ready lanes round-robin.
-func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, messages chan<- messageEvent, results chan<- jobResult) error {
+func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, messages chan<- messageEvent, tools chan<- toolEvent, results chan<- jobResult) error {
 	for {
 		if err := b.dispatchControl(d, s); err != nil {
 			return err
@@ -504,8 +570,14 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 			return err
 		}
 		jobCtx, cancel := context.WithCancel(ctx)
-		run := &jobRun{lane: name, job: job, ctx: jobCtx, cancel: cancel}
+		typingCtx, typingCancel := context.WithCancel(jobCtx)
+		run := &jobRun{lane: name, job: job, ctx: jobCtx, cancel: cancel, typingCancel: typingCancel, startedAt: time.Now()}
 		s.running[name] = run
+		s.typing.Add(1)
+		go func() {
+			defer s.typing.Done()
+			b.typeWhileActive(typingCtx, run)
+		}()
 		dir := b.Config.Projects[name]
 		id := d.Sessions[name]
 		go func() {
@@ -526,6 +598,19 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 				ev := messageEvent{lane: name, text: text, ack: make(chan error, 1)}
 				select {
 				case messages <- ev:
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+				select {
+				case err := <-ev.ack:
+					return err
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+			}, func(tool string) error {
+				ev := toolEvent{lane: name, name: tool, ack: make(chan error, 1)}
+				select {
+				case tools <- ev:
 				case <-jobCtx.Done():
 					return jobCtx.Err()
 				}
@@ -1400,24 +1485,24 @@ func jobHasMessage(job state.Job, messageID int64) bool {
 	return false
 }
 
-func statusText(d *state.Data, names []string) string {
+func statusText(d *state.Data, s *scheduler) string {
 	current := d.DefaultLane
 	lines := []string{"Current project: " + current}
 	currentSeen := false
-	for _, name := range names {
+	for _, name := range s.names {
 		if name == current {
-			lines = append(lines, statusLaneLine(name, d.Lanes[name]))
+			lines = append(lines, statusLaneLine(name, d.Lanes[name], s.running[name]))
 			currentSeen = true
 			break
 		}
 	}
 	if !currentSeen {
-		lines = append(lines, statusLaneLine(current, d.Lanes[current]))
+		lines = append(lines, statusLaneLine(current, d.Lanes[current], s.running[current]))
 	}
-	others := make([]string, 0, len(names))
-	for _, name := range names {
+	others := make([]string, 0, len(s.names))
+	for _, name := range s.names {
 		if name != current {
-			others = append(others, statusLaneLine(name, d.Lanes[name]))
+			others = append(others, statusLaneLine(name, d.Lanes[name], s.running[name]))
 		}
 	}
 	if len(others) > 0 {
@@ -1428,10 +1513,13 @@ func statusText(d *state.Data, names []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func statusLaneLine(name string, lane *state.Lane) string {
+func statusLaneLine(name string, lane *state.Lane, run *jobRun) string {
 	line := name + ": " + laneStatus(lane)
 	if lane != nil && len(lane.Pending) > 0 {
 		line += ", next: " + statusPreview(lane.Pending[0].Label())
+	}
+	if run != nil {
+		line += "\n  progress: " + liveProgress(run)
 	}
 	if lane != nil && lane.Failed != nil {
 		line += "\n  failed: " + statusPreview(lane.Failed.Job.Label())
@@ -1445,6 +1533,25 @@ func statusLaneLine(name string, lane *state.Lane) string {
 		}
 	}
 	return line
+}
+
+func liveProgress(run *jobRun) string {
+	elapsed := time.Duration(0)
+	if !run.startedAt.IsZero() {
+		elapsed = time.Since(run.startedAt)
+	}
+	text := "running for " + formatElapsed(elapsed)
+	if run.lastTool != "" {
+		text += ", last tool: " + run.lastTool
+	}
+	return text
+}
+
+func formatElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	return d.Truncate(time.Second).String()
 }
 
 const statusPreviewRunes = 60

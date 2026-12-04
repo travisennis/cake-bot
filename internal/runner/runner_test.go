@@ -34,7 +34,7 @@ func TestRun(t *testing.T) {
 	result := r.Run(context.Background(), t.TempDir(), "prior", "hello", func(s string) error { session = s; return nil }, func(text string) error {
 		messages = append(messages, text)
 		return nil
-	})
+	}, nil)
 	if result.Err != nil || session != "current" || result.SessionID != "current" || result.Text != "final answer" {
 		t.Fatalf("result=%+v session=%s", result, session)
 	}
@@ -42,12 +42,28 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
+func TestRunReportsFunctionCallNamesWithoutArguments(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"tools"}' \
+ '{"type":"function_call","id":"fc-1","call_id":"call-1","name":"Bash","arguments":"{\"command\":\"cat secret\"}"}' \
+ '{"type":"function_call_output","call_id":"call-1","output":"secret output"}' \
+ '{"type":"task_complete","session_id":"tools","subtype":"success","result":"done"}'`)
+	var tools []string
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, func(name string) error {
+		tools = append(tools, name)
+		return nil
+	})
+	if got.Err != nil || !reflect.DeepEqual(tools, []string{"Bash"}) {
+		t.Fatalf("got %+v tools=%q", got, tools)
+	}
+}
+
 func TestRunCapturesTelemetry(t *testing.T) {
 	r := fake(t, `printf '%s\n' \
  '{"type":"task_start","session_id":"telemetry","model":"provider/model","model_config":"deepseek-flash-max"}' \
  '{"type":"message","role":"assistant","content":"done"}' \
  '{"type":"task_complete","session_id":"telemetry","subtype":"success","result":"done","duration_ms":134000,"turn_count":12,"tool_call_count":34,"usage":{"input_tokens":18200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":1100,"output_tokens_details":{"reasoning_tokens":300},"total_tokens":19300},"permission_denials":["sandbox: write /tmp/x","hook: deny"]}'`)
-	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, nil)
 	if got.Err != nil {
 		t.Fatal(got.Err)
 	}
@@ -68,7 +84,7 @@ func TestRunCapturesTelemetry(t *testing.T) {
 
 func TestRunWithoutTelemetryLeavesZeroValues(t *testing.T) {
 	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"plain"}' '{"type":"task_complete","session_id":"plain","subtype":"success","result":"ok"}'`)
-	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, nil)
 	if got.Err != nil || got.DurationMS != 0 || got.TurnCount != 0 || got.ToolCallCount != 0 || got.Usage != (Usage{}) || len(got.PermissionDenials) != 0 {
 		t.Fatalf("got %+v, want zero telemetry", got)
 	}
@@ -81,7 +97,7 @@ func TestRunUsesProvidedEnvironment(t *testing.T) {
  printf '%s\n' '{"type":"task_start","session_id":"env"}' '{"type":"task_complete","session_id":"env","subtype":"success","result":"ok"}'
 `)
 	r.Env = []string{"CUSTOM_ENV=from-env", "TELEGRAM_BOT_TOKEN=secret", "CAKE_INTERACTION_CHANNEL=terminal"}
-	got := r.Run(context.Background(), t.TempDir(), "", "", nil, nil)
+	got := r.Run(context.Background(), t.TempDir(), "", "", nil, nil, nil)
 	if got.Err != nil || got.SessionID != "env" {
 		t.Fatalf("got %+v", got)
 	}
@@ -97,7 +113,7 @@ func TestFailures(t *testing.T) {
 		{"large", `head -c 67108865 /dev/zero | tr '\000' x`, "event exceeds 64 MiB limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := fake(t, tc.body).Run(context.Background(), t.TempDir(), "", "", nil, nil)
+			got := fake(t, tc.body).Run(context.Background(), t.TempDir(), "", "", nil, nil, nil)
 			if got.Err == nil || !strings.Contains(got.Err.Error(), tc.want) {
 				t.Fatalf("got %+v; want %s", got, tc.want)
 			}
@@ -130,7 +146,7 @@ func TestRunContextMismatchCapturesOutcome(t *testing.T) {
 	r := fake(t, `printf '%s\n' 'Session context mismatch: context for session prior changed since it was created:' >&2
  exit 3
 `)
-	got := r.Run(context.Background(), t.TempDir(), "prior", "hello", nil, nil)
+	got := r.Run(context.Background(), t.TempDir(), "prior", "hello", nil, nil, nil)
 	if got.SessionID != "prior" || got.ExitCode != 3 || got.Canceled {
 		t.Fatalf("got %+v; want rejected prior session with exit 3", got)
 	}
@@ -153,7 +169,7 @@ func TestRunIgnoresStructuredReasoningContent(t *testing.T) {
 	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, func(text string) error {
 		messages = append(messages, text)
 		return nil
-	})
+	}, nil)
 	if got.Err != nil || got.SessionID != "structured" || got.Text != "visible answer" {
 		t.Fatalf("got %+v", got)
 	}
@@ -165,16 +181,26 @@ func TestCallbackFailureCancels(t *testing.T) {
 	sentinel := errors.New("storage unavailable")
 	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"s"}'; sleep 30`)
 	start := time.Now()
-	got := r.Run(context.Background(), t.TempDir(), "", "", func(string) error { return sentinel }, nil)
+	got := r.Run(context.Background(), t.TempDir(), "", "", func(string) error { return sentinel }, nil, nil)
 	if !errors.Is(got.Err, sentinel) || time.Since(start) > 4*time.Second {
 		t.Fatalf("got %+v after %s", got, time.Since(start))
 	}
 }
+func TestToolCallbackFailureCancels(t *testing.T) {
+	sentinel := errors.New("progress unavailable")
+	r := fake(t, `printf '%s\n' '{"type":"task_start","session_id":"s"}' '{"type":"function_call","name":"Read","arguments":"{}"}'; sleep 30`)
+	start := time.Now()
+	got := r.Run(context.Background(), t.TempDir(), "", "", nil, nil, func(string) error { return sentinel })
+	if !errors.Is(got.Err, sentinel) || time.Since(start) > 4*time.Second {
+		t.Fatalf("got %+v after %s", got, time.Since(start))
+	}
+}
+
 func TestAssistantCallbackFailureCancels(t *testing.T) {
 	sentinel := errors.New("state unavailable")
 	r := fake(t, `printf '%s\n' '{"type":"message","role":"assistant","content":"partial"}'; sleep 30`)
 	start := time.Now()
-	got := r.Run(context.Background(), t.TempDir(), "", "", nil, func(string) error { return sentinel })
+	got := r.Run(context.Background(), t.TempDir(), "", "", nil, func(string) error { return sentinel }, nil)
 	if !errors.Is(got.Err, sentinel) || time.Since(start) > 4*time.Second {
 		t.Fatalf("got %+v after %s", got, time.Since(start))
 	}
@@ -184,13 +210,13 @@ func TestCancellationKillsIgnoringProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start := time.Now()
-	got := r.Run(ctx, t.TempDir(), "", "", func(string) error { cancel(); return nil }, nil)
+	got := r.Run(ctx, t.TempDir(), "", "", func(string) error { cancel(); return nil }, nil, nil)
 	if !errors.Is(got.Err, context.Canceled) || !got.Canceled || time.Since(start) > 4*time.Second {
 		t.Fatalf("got %+v after %s", got, time.Since(start))
 	}
 }
 func TestBoundsStderr(t *testing.T) {
-	got := fake(t, `head -c 100000 /dev/zero | tr '\000' x; head -c 100000 /dev/zero | tr '\000' e >&2`).Run(context.Background(), t.TempDir(), "", "", nil, nil)
+	got := fake(t, `head -c 100000 /dev/zero | tr '\000' x; head -c 100000 /dev/zero | tr '\000' e >&2`).Run(context.Background(), t.TempDir(), "", "", nil, nil, nil)
 	if got.Err == nil || len(got.Err.Error()) > maxStderr+1024 {
 		t.Fatalf("unbounded error")
 	}
@@ -202,7 +228,7 @@ func TestNewRunSetsTelegramChannel(t *testing.T) {
  test "$CAKE_INTERACTION_CHANNEL" = telegram || exit 14
  printf '%s\n' '{"type":"task_start","session_id":"new"}' '{"type":"task_complete","session_id":"new","subtype":"success","result":"ok"}'
  `)
-	result := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	result := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, nil)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -216,7 +242,7 @@ func TestRunLargeToolEvent(t *testing.T) {
  head -c 5000000 /dev/zero | tr '\000' x
  printf '%s\n' '"}' '{"type":"task_complete","session_id":"large","subtype":"success","result":"final answer"}'
  `)
-	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil)
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, nil)
 	if got.Err != nil || got.SessionID != "large" || got.Text != "final answer" {
 		t.Fatalf("got %+v", got)
 	}

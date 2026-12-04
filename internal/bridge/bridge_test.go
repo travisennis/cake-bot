@@ -38,6 +38,12 @@ type answeredCallback struct {
 	Text string
 }
 
+type chatAction struct {
+	ChatID   int64
+	ThreadID int64
+	Action   string
+}
+
 type commandRegistration struct {
 	chatID   int64
 	commands []telegram.BotCommand
@@ -50,6 +56,7 @@ type fakeTelegram struct {
 	delivered   chan sentMessage
 	answered    chan answeredCallback
 	commands    chan commandRegistration
+	chatActions chan chatAction
 	commandErr  error
 	updatesErr  error
 	info        telegram.BotInfo
@@ -137,11 +144,21 @@ func (f *fakeTelegram) SetMyCommands(ctx context.Context, chatID int64, commands
 	}
 }
 
+func (f *fakeTelegram) SendChatAction(ctx context.Context, chatID, threadID int64, action string) error {
+	select {
+	case f.chatActions <- chatAction{ChatID: chatID, ThreadID: threadID, Action: action}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 type runCall struct {
 	ctx             context.Context
 	dir, id, prompt string
 	session         func(string) error
 	message         func(string) error
+	tool            func(string) error
 	finish          chan runner.Result
 	canceled        chan struct{}
 	cleaned         chan struct{}
@@ -179,8 +196,8 @@ func (f *fakeCompactor) Compact(ctx context.Context, opts compact.Options) compa
 	}
 }
 
-func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession, onMessage func(string) error) runner.Result {
-	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, message: onMessage, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
+func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession, onMessage, onTool func(string) error) runner.Result {
+	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, message: onMessage, tool: onTool, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
 	f.calls <- c
 	defer close(c.cleaned)
 	select {
@@ -230,7 +247,7 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 	for _, name := range projects {
 		dirs[name] = t.TempDir()
 	}
-	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), failText: failText}
+	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), chatActions: make(chan chatAction, 100), failText: failText}
 	tg.reactions = make(chan int64, 100)
 	tg.edits = make(chan sentMessage, 100)
 	tg.pins = make(chan int64, 100)
@@ -308,6 +325,23 @@ func (h *harness) delivered(t *testing.T, text string) sentMessage {
 		if strings.Contains(message.Text, text) {
 			return message
 		}
+	}
+}
+func (h *harness) drainChatActions() {
+	for {
+		select {
+		case <-h.tg.chatActions:
+		default:
+			return
+		}
+	}
+}
+func (h *harness) noChatActionsAfter(t *testing.T, wait time.Duration) {
+	t.Helper()
+	select {
+	case action := <-h.tg.chatActions:
+		t.Fatalf("chat action after turn ended: %+v", action)
+	case <-time.After(wait):
 	}
 }
 
@@ -1527,6 +1561,146 @@ func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
+	}
+}
+
+func TestTypingAndElapsedStatusDuringTurn(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.typingInterval = 15 * time.Millisecond
+	})
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	call := receive(t, h.r.calls)
+
+	action := receive(t, h.tg.chatActions)
+	if action.ChatID != testOwner || action.ThreadID != 0 || action.Action != "typing" {
+		t.Fatalf("chat action = %+v", action)
+	}
+	receive(t, h.tg.chatActions) // live turns refresh typing
+
+	h.tg.updates <- []telegram.Update{update(2, "/status")}
+	status := h.sentAll(t, "Current project: p", "p: working", "progress: running for ")
+	if strings.Contains(status, "last tool:") {
+		t.Fatalf("status invents a tool name:\n%s", status)
+	}
+
+	call.finish <- runner.Result{Text: "done"}
+	h.delivered(t, "done")
+	time.Sleep(2 * h.b.typingEvery())
+	h.drainChatActions()
+	h.noChatActionsAfter(t, 3*h.b.typingEvery())
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestStatusShowsLastToolName(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	call := receive(t, h.r.calls)
+	receive(t, h.tg.chatActions)
+	if call.tool == nil {
+		t.Fatal("runner has no tool callback")
+	}
+	if err := call.tool("Bash"); err != nil {
+		t.Fatal(err)
+	}
+
+	h.tg.updates <- []telegram.Update{update(2, "/status")}
+	status := h.sentAll(t, "Current project: p", "p: working", "last tool: Bash")
+	if strings.Contains(status, "arguments") {
+		t.Fatalf("status contains tool arguments:\n%s", status)
+	}
+
+	call.finish <- runner.Result{Text: "done"}
+	h.delivered(t, "done")
+	state, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(state), "Bash") {
+		t.Fatalf("tool name leaked into state:\n%s", state)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestTypingStopsOnShutdown(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.typingInterval = 10 * time.Millisecond
+	})
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	receive(t, h.r.calls)
+	receive(t, h.tg.chatActions)
+
+	h.cancel()
+	waitClosed(t, h.done)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	time.Sleep(2 * h.b.typingEvery())
+	h.drainChatActions()
+	h.noChatActionsAfter(t, 3*h.b.typingEvery())
+}
+
+func TestTypingStopsOnFailedTurn(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.typingInterval = 10 * time.Millisecond
+	})
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	call := receive(t, h.r.calls)
+	receive(t, h.tg.chatActions)
+
+	call.finish <- runner.Result{Err: errors.New("boom")}
+	h.delivered(t, "Task stopped: boom")
+	time.Sleep(2 * h.b.typingEvery())
+	h.drainChatActions()
+	h.noChatActionsAfter(t, 3*h.b.typingEvery())
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestTypingStopsWhenLaneCanceled(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.typingInterval = 10 * time.Millisecond
+	})
+	h.tg.updates <- []telegram.Update{update(1, "task")}
+	call := receive(t, h.r.calls)
+	receive(t, h.tg.chatActions)
+
+	h.tg.updates <- []telegram.Update{update(2, "/stop p")}
+	waitClosed(t, call.canceled)
+	h.sent(t, "Cancellation requested")
+	h.waitIdle(t, "p")
+	time.Sleep(2 * h.b.typingEvery())
+	h.drainChatActions()
+	h.noChatActionsAfter(t, 3*h.b.typingEvery())
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestFormatElapsed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   time.Duration
+		want string
+	}{
+		{"zero", 0, "0s"},
+		{"subsecond", 999 * time.Millisecond, "0s"},
+		{"seconds", 42 * time.Second, "42s"},
+		{"minutes", 2*time.Minute + 14*time.Second, "2m14s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatElapsed(tc.in); got != tc.want {
+				t.Fatalf("formatElapsed(%s) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -243,6 +243,26 @@ func TestEditHTMLParseFallback(t *testing.T) {
 	}
 }
 
+func TestSendChatAction(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			ChatID   int64  `json:"chat_id"`
+			Action   string `json:"action"`
+			ThreadID int64  `json:"message_thread_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/botsecret-token/sendChatAction" || p.ChatID != 9 || p.ThreadID != 42 || p.Action != "typing" {
+			t.Errorf("request: %s %+v", r.URL.Path, p)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	})
+	if err := c.SendChatAction(context.Background(), 9, 42, "typing"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSendMessageWithKeyboard(t *testing.T) {
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		var p struct {

@@ -98,9 +98,10 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 }
 
 // Run returns the final task result. Every non-empty assistant message is
-// passed to onAssistant as it arrives; reasoning and tool events are
-// deliberately ignored. onSession runs before any further event is read.
-func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession, onAssistant func(string) error) Result {
+// passed to onAssistant as it arrives. Function call names are passed to
+// onTool; arguments and tool outputs are deliberately ignored. onSession runs
+// before any further event is read.
+func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession, onAssistant, onTool func(string) error) Result {
 	result := Result{SessionID: sessionID, ExitCode: -1}
 	if err := ctx.Err(); err != nil {
 		result.Canceled = true
@@ -188,6 +189,7 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 				IsError           bool            `json:"is_error"`
 				Result            string          `json:"result"`
 				Role              string          `json:"role"`
+				Name              string          `json:"name"`
 				Content           json.RawMessage `json:"content"`
 				Error             json.RawMessage `json:"error"`
 				DurationMS        uint64          `json:"duration_ms"`
@@ -216,6 +218,13 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 				if onSession != nil {
 					if err := onSession(event.SessionID); err != nil {
 						out.Err = fmt.Errorf("persist cake session: %w", err)
+						stop()
+					}
+				}
+			case "function_call":
+				if event.Name != "" && onTool != nil {
+					if err := onTool(event.Name); err != nil {
+						out.Err = fmt.Errorf("record cake tool call: %w", err)
 						stop()
 					}
 				}
