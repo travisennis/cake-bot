@@ -14,6 +14,7 @@ const (
 	telemetryDenialSample = 3
 	telemetryDenialStored = 10
 	telemetryLabelRunes   = 80
+	failedErrorRunes      = 500
 )
 
 func summarizeTurn(res runner.Result) (state.TurnSummary, bool) {
