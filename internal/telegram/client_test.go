@@ -23,6 +23,7 @@ func fixture(t *testing.T, handler http.HandlerFunc) *Client {
 	c.baseURL = s.URL
 	c.http = s.Client()
 	c.logger = log.New(io.Discard, "", 0)
+	c.minInterval = 0
 	return c
 }
 
@@ -323,6 +324,99 @@ func TestSendRejectsMissingMessageID(t *testing.T) {
 	})
 	if _, err := c.SendMessage(context.Background(), 1, "hi", 0); err == nil {
 		t.Fatal("accepted sendMessage response without an id")
+	}
+}
+
+func TestAPIErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		code       int
+		retryAfter int
+	}{
+		{401, 0},
+		{409, 0},
+		{429, 17},
+		{500, 0},
+	} {
+		t.Run(fmt.Sprintf("%d", tc.code), func(t *testing.T) {
+			c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+				fmt.Fprintf(w, `{"ok":false,"error_code":%d,"description":"secret-token","parameters":{"retry_after":%d}}`, tc.code, tc.retryAfter)
+			})
+			_, err := c.GetUpdates(context.Background(), 0)
+			if err == nil || strings.Contains(err.Error(), "secret-token") {
+				t.Fatal(err)
+			}
+			if got := ErrorCode(err); got != tc.code {
+				t.Fatalf("code = %d, want %d", got, tc.code)
+			}
+			if got := RetryAfter(err); got != tc.retryAfter {
+				t.Fatalf("retry after = %d, want %d", got, tc.retryAfter)
+			}
+		})
+	}
+}
+
+func TestPacePerChat(t *testing.T) {
+	c := New("secret-token")
+	c.minInterval = 40 * time.Millisecond
+	ctx := context.Background()
+	if err := c.pace(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := c.pace(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
+		t.Fatalf("same-chat pacing waited only %s", elapsed)
+	}
+	if err := c.pace(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if c.nextSend[2].IsZero() {
+		t.Fatal("different chat did not receive its own pacing slot")
+	}
+}
+
+func TestPaceHonorsContext(t *testing.T) {
+	c := New("secret-token")
+	c.minInterval = time.Second
+	if err := c.pace(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.pace(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("pace error = %v", err)
+	}
+}
+
+func TestRateLimitAppliesToEditReactPin(t *testing.T) {
+	calls := map[string]int{}
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/botsecret-token/")
+		calls[method]++
+		if calls[method] == 1 {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":0}}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	})
+	ctx := context.Background()
+	if err := c.Edit(ctx, 9, 4, "hello", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.React(ctx, 9, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Pin(ctx, 9, 4); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"editMessageText", "setMessageReaction", "pinChatMessage"} {
+		if calls[method] != 2 {
+			t.Fatalf("%s calls = %d, want 2", method, calls[method])
+		}
 	}
 }
 

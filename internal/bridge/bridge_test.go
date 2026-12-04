@@ -51,6 +51,7 @@ type fakeTelegram struct {
 	answered    chan answeredCallback
 	commands    chan commandRegistration
 	commandErr  error
+	updatesErr  error
 	info        telegram.BotInfo
 	createErr   error
 	created     []string
@@ -67,6 +68,9 @@ func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram
 	case f.offsets <- offset:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if f.updatesErr != nil {
+		return nil, f.updatesErr
 	}
 	select {
 	case u := <-f.updates:

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	mathrand "math/rand/v2"
 	"sort"
 	"strings"
 	"time"
@@ -187,7 +188,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 		b.Logger.Printf("could not register the Telegram command menu: %v", err)
 	}
 	batches := make(chan batch)
-	go b.poll(workCtx, d.Offset, batches)
+	pollErrors := make(chan error, 1)
+	go b.poll(workCtx, d.Offset, batches, pollErrors)
 	results := make(chan jobResult)
 	compactions := make(chan compactionResult)
 	sessions := make(chan sessionRequest)
@@ -242,6 +244,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 			return nil
 		}
 		select {
+		case err := <-pollErrors:
+			return err
 		case <-done:
 			stopping = true
 			done = nil
@@ -657,21 +661,41 @@ func (s *scheduler) nextReady(d *state.Data) (string, bool) {
 	return "", false
 }
 
-func (b *Bridge) poll(ctx context.Context, offset int64, out chan<- batch) {
+func (b *Bridge) poll(ctx context.Context, offset int64, out chan<- batch, fatal chan<- error) {
+	attempt := 0
 	for ctx.Err() == nil {
 		updates, err := b.Telegram.GetUpdates(ctx, offset)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			b.Logger.Printf("Telegram polling failed: %v", err)
+			if telegram.ErrorCode(err) == 401 {
+				fatalErr := fmt.Errorf("Telegram polling rejected credentials (401); check the bot token: %w", err)
+				b.Logger.Printf("%v", fatalErr)
+				select {
+				case fatal <- fatalErr:
+				case <-ctx.Done():
+				}
+				return
+			}
+			attempt++
+			delay := pollDelay(err, attempt)
+			switch telegram.ErrorCode(err) {
+			case 409:
+				b.Logger.Printf("Telegram polling conflict (409); another getUpdates consumer or webhook is active; retrying in %s", delay)
+			case 429:
+				b.Logger.Printf("Telegram polling rate-limited (429); retrying in %s", delay)
+			default:
+				b.Logger.Printf("Telegram polling failed: %v; retrying in %s", err, delay)
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(5 * time.Second):
+			case <-time.After(delay):
 			}
 			continue
 		}
+		attempt = 0
 		if len(updates) == 0 {
 			continue
 		}
@@ -689,6 +713,43 @@ func (b *Bridge) poll(ctx context.Context, offset int64, out chan<- batch) {
 			return
 		}
 	}
+}
+
+func pollDelay(err error, attempt int) time.Duration {
+	switch code := telegram.ErrorCode(err); {
+	case code == 429:
+		if seconds := telegram.RetryAfter(err); seconds > 0 {
+			delay := time.Duration(seconds) * time.Second
+			if delay > 5*time.Minute {
+				return 5 * time.Minute
+			}
+			return delay
+		}
+		return 2 * time.Second
+	case code == 409:
+		return 30 * time.Second
+	case code == 0 || code >= 500:
+		return pollBackoff(attempt)
+	default:
+		return 5 * time.Second
+	}
+}
+
+func pollBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	base := time.Second
+	for i := 1; i < attempt && base < 30*time.Second; i++ {
+		base *= 2
+	}
+	if base > 30*time.Second {
+		base = 30 * time.Second
+	}
+	if quarter := int64(base / 4); quarter > 0 {
+		base += time.Duration(mathrand.Int64N(quarter))
+	}
+	return base
 }
 
 func (b *Bridge) reply(chat int64, text string) {

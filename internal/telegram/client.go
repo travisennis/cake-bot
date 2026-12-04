@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -73,14 +74,26 @@ type botCommandScopeChat struct {
 }
 
 type Client struct {
-	token   string
-	baseURL string
-	http    *http.Client
-	logger  *log.Logger
+	token       string
+	baseURL     string
+	http        *http.Client
+	logger      *log.Logger
+	minInterval time.Duration
+	limiterMu   sync.Mutex
+	nextSend    map[int64]time.Time
 }
 
+const defaultSendInterval = 50 * time.Millisecond
+
 func New(token string) *Client {
-	return &Client{token: token, baseURL: "https://api.telegram.org", http: &http.Client{Timeout: 45 * time.Second}, logger: log.Default()}
+	return &Client{
+		token:       token,
+		baseURL:     "https://api.telegram.org",
+		http:        &http.Client{Timeout: 45 * time.Second},
+		logger:      log.Default(),
+		minInterval: defaultSendInterval,
+		nextSend:    make(map[int64]time.Time),
+	}
 }
 
 type response struct {
@@ -144,6 +157,83 @@ func (c *Client) call(ctx context.Context, method string, payload any) (json.Raw
 		}
 	}
 	return envelope.Result, nil
+}
+
+// ErrorCode returns Telegram's API error code, or zero for other errors.
+func ErrorCode(err error) int {
+	var api *apiError
+	if errors.As(err, &api) {
+		return api.code
+	}
+	return 0
+}
+
+// RetryAfter returns Telegram's retry_after seconds, or zero when absent.
+func RetryAfter(err error) int {
+	var api *apiError
+	if errors.As(err, &api) {
+		return api.retryAfter
+	}
+	return 0
+}
+
+// NewAPIError constructs a sanitized Telegram API error for adapters and tests.
+func NewAPIError(code, retryAfter int) error {
+	return &apiError{code: code, retryAfter: retryAfter}
+}
+
+func (c *Client) callRetry(ctx context.Context, method string, payload any) (json.RawMessage, error) {
+	for attempt := 0; ; attempt++ {
+		result, err := c.call(ctx, method, payload)
+		if err == nil {
+			return result, nil
+		}
+		var api *apiError
+		if !errors.As(err, &api) || api.code != 429 || attempt >= 2 {
+			return nil, err
+		}
+		delay := time.Duration(api.retryAfter) * time.Second
+		if delay <= 0 {
+			delay = time.Second
+		}
+		if delay > 5*time.Minute {
+			delay = 5 * time.Minute
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *Client) pace(ctx context.Context, chatID int64) error {
+	if c.minInterval <= 0 {
+		return nil
+	}
+	now := time.Now()
+	c.limiterMu.Lock()
+	if c.nextSend == nil {
+		c.nextSend = make(map[int64]time.Time)
+	}
+	next := c.nextSend[chatID]
+	if next.Before(now) {
+		next = now
+	}
+	c.nextSend[chatID] = next.Add(c.minInterval)
+	c.limiterMu.Unlock()
+	if delay := next.Sub(now); delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil
 }
 
 func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
@@ -219,62 +309,45 @@ func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, rep
 	}
 	var sent []Message
 	for i, chunk := range chunks {
-		for attempt := 0; ; attempt++ {
-			var reply *replyParameters
-			if replyToMessageID > 0 {
-				reply = &replyParameters{MessageID: replyToMessageID, AllowSendingWithoutReply: true}
-			}
-			var chunkMarkup *InlineKeyboardMarkup
-			if i == 0 {
-				chunkMarkup = markup
-			}
-			payload := struct {
-				ChatID             int64  `json:"chat_id"`
-				Text               string `json:"text"`
-				ParseMode          string `json:"parse_mode,omitempty"`
-				LinkPreviewOptions struct {
-					IsDisabled bool `json:"is_disabled"`
-				} `json:"link_preview_options"`
-				ThreadID        int64                 `json:"message_thread_id,omitempty"`
-				ReplyParameters *replyParameters      `json:"reply_parameters,omitempty"`
-				ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-			}{chatID, chunk, parseMode, struct {
-				IsDisabled bool `json:"is_disabled"`
-			}{true}, threadID, reply, chunkMarkup}
-			result, err := c.call(ctx, "sendMessage", payload)
-			if err != nil && parseMode == "HTML" {
-				var api *apiError
-				if errors.As(err, &api) && api.parse {
-					c.logger.Printf("Telegram rejected HTML formatting; resending chunk as plain text")
-					payload.Text = StripHTML(chunk)
-					payload.ParseMode = ""
-					result, err = c.call(ctx, "sendMessage", payload)
-				}
-			}
-			if err == nil {
-				var message Message
-				if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
-					return sent, errors.New("invalid Telegram message response")
-				}
-				sent = append(sent, message)
-				break
-			}
-			var api *apiError
-			if !errors.As(err, &api) || api.code != 429 || attempt >= 2 || api.retryAfter < 0 || api.retryAfter > 60 {
-				return sent, err
-			}
-			delay := time.Duration(api.retryAfter) * time.Second
-			if delay == 0 {
-				delay = time.Second
-			}
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return sent, ctx.Err()
-			case <-timer.C:
-			}
+		if err := c.pace(ctx, chatID); err != nil {
+			return sent, err
 		}
+		var reply *replyParameters
+		if replyToMessageID > 0 {
+			reply = &replyParameters{MessageID: replyToMessageID, AllowSendingWithoutReply: true}
+		}
+		var chunkMarkup *InlineKeyboardMarkup
+		if i == 0 {
+			chunkMarkup = markup
+		}
+		payload := struct {
+			ChatID             int64  `json:"chat_id"`
+			Text               string `json:"text"`
+			ParseMode          string `json:"parse_mode,omitempty"`
+			LinkPreviewOptions struct {
+				IsDisabled bool `json:"is_disabled"`
+			} `json:"link_preview_options"`
+			ThreadID        int64                 `json:"message_thread_id,omitempty"`
+			ReplyParameters *replyParameters      `json:"reply_parameters,omitempty"`
+			ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+		}{chatID, chunk, parseMode, struct {
+			IsDisabled bool `json:"is_disabled"`
+		}{true}, threadID, reply, chunkMarkup}
+		result, err := c.callRetry(ctx, "sendMessage", payload)
+		if err != nil && parseMode == "HTML" && ParseError(err) {
+			c.logger.Printf("Telegram rejected HTML formatting; resending chunk as plain text")
+			payload.Text = StripHTML(chunk)
+			payload.ParseMode = ""
+			result, err = c.callRetry(ctx, "sendMessage", payload)
+		}
+		if err != nil {
+			return sent, err
+		}
+		var message Message
+		if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
+			return sent, errors.New("invalid Telegram message response")
+		}
+		sent = append(sent, message)
 	}
 	return sent, nil
 }
@@ -331,11 +404,17 @@ func (c *Client) CreateTopic(ctx context.Context, chat int64, name string) (int6
 }
 
 func (c *Client) React(ctx context.Context, chat, message int64) error {
-	_, err := c.call(ctx, "setMessageReaction", map[string]any{"chat_id": chat, "message_id": message, "reaction": []map[string]string{{"type": "emoji", "emoji": "👍"}}})
+	if err := c.pace(ctx, chat); err != nil {
+		return err
+	}
+	_, err := c.callRetry(ctx, "setMessageReaction", map[string]any{"chat_id": chat, "message_id": message, "reaction": []map[string]string{{"type": "emoji", "emoji": "👍"}}})
 	return err
 }
 
 func (c *Client) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]InlineKeyboardButton, parseMode string) error {
+	if err := c.pace(ctx, chat); err != nil {
+		return err
+	}
 	payload := map[string]any{"chat_id": chat, "message_id": message, "text": text, "reply_markup": InlineKeyboardMarkup{InlineKeyboard: keyboard}}
 	if parseMode != "" {
 		payload["parse_mode"] = parseMode
@@ -343,6 +422,9 @@ func (c *Client) Edit(ctx context.Context, chat, message int64, text string, key
 	err := c.callEdit(ctx, payload)
 	if err != nil && parseMode == "HTML" && ParseError(err) {
 		c.logger.Printf("Telegram rejected HTML formatting; resending edit as plain text")
+		if err := c.pace(ctx, chat); err != nil {
+			return err
+		}
 		payload["text"] = StripHTML(text)
 		delete(payload, "parse_mode")
 		err = c.callEdit(ctx, payload)
@@ -351,7 +433,7 @@ func (c *Client) Edit(ctx context.Context, chat, message int64, text string, key
 }
 
 func (c *Client) callEdit(ctx context.Context, payload map[string]any) error {
-	_, err := c.call(ctx, "editMessageText", payload)
+	_, err := c.callRetry(ctx, "editMessageText", payload)
 	var api *apiError
 	if errors.As(err, &api) && api.unchanged {
 		return nil
@@ -360,7 +442,10 @@ func (c *Client) callEdit(ctx context.Context, payload map[string]any) error {
 }
 
 func (c *Client) Pin(ctx context.Context, chat, message int64) error {
-	_, err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": chat, "message_id": message, "disable_notification": true})
+	if err := c.pace(ctx, chat); err != nil {
+		return err
+	}
+	_, err := c.callRetry(ctx, "pinChatMessage", map[string]any{"chat_id": chat, "message_id": message, "disable_notification": true})
 	return err
 }
 
