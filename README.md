@@ -136,7 +136,7 @@ cake-bot -config "$CAKE_BOT_DIR/config.json" -show-config
 
 `-show-config` applies defaults and resolves project symlinks, then prints the
 configuration path, project aliases and paths, default project, cake binary,
-state path, lanes, routing, telemetry, and compaction settings. It does not print
+state path, lanes, routing, telegram, telemetry, and compaction settings. It does not print
 `owner_id`, read the token, contact Telegram, or run cake. Use it to inspect the
 deployed configuration without opening the file.
 
@@ -243,12 +243,17 @@ The optional blocks in `examples/config.json` show the defaults:
 },
 "telemetry": {
   "footer": true
+},
+"telegram": {
+  "format": "html"
 }
 ```
 
 `max_concurrent` and `max_pending_per_project` must be at least `1`. `coalesce` groups a queued burst into one turn; `false` runs one message per turn. `routing.reply` and `routing.prefix` enable project selection by reply metadata and alias prefix independently. Omit any block or field to use the defaults shown.
 
 When `telemetry.footer` is true, a completed turn ends with one compact summary: elapsed time, turns, tool calls, token totals, and the resolved cake model. A turn with policy-denied tool calls also gets a warning naming the count and a bounded sample of labels. `/status` keeps the last turn summary per project even when the footer is disabled. These values are read from cake's `task_start` and `task_complete` records; the bridge never passes model, profile, or reasoning-effort overrides.
+
+`telegram.format` defaults to `"html"`. Assistant messages render fenced code, inline code, bold, italic, links, and headings as Telegram HTML; operational replies such as status, queue notices, and errors are HTML-escaped. If Telegram rejects a message's HTML, the bridge retries that chunk once as plain text and logs the fallback. Set the format to `"plain"` to restore literal Markdown output.
 
 ### Private project topics
 
@@ -416,7 +421,7 @@ State uses private files, atomic writes with fsync, and a process-lifetime advis
 
 Incoming update offsets and queued tasks are persisted together before polling acknowledges them. The active task is persisted before launch, and its session ID is saved when cake reports it. State records every project lane and its pending jobs. After a restart, an interrupted active task is reported, its lane is held, and its pending follow-ups are retained for `/resume` or `/stop`; the active task is **never automatically rerun**. If no active task was interrupted, pending lane work resumes. Already completed file changes remain. A hard kill of the bridge can leave its cake process alive; inspect local processes/work before restarting work in that case. Graceful shutdown waits for process cleanup.
 
-Replies are plain text, split into individually persisted chunks of at most 4096 UTF-16 units; interactive replies may also carry an inline keyboard on the first chunk. Each assistant message is added to the durable outbox before cake continues, so a restart can still deliver messages the turn already produced. Telegram rate-limit responses get bounded retries. Other failures or a crash during a send retain the chunk as failed/uncertain; `/status` shows the count and `/retry` explicitly resends it. Exactly-once delivery cannot be guaranteed after an ambiguous network failure, so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A permanently rejected chunk also stays available for explicit retry; inspect the local state/logs when necessary.
+Replies are split into individually persisted chunks of at most 4096 UTF-16 units; interactive replies may also carry an inline keyboard on the first chunk. Assistant Markdown is rendered as Telegram HTML by default, with a plain-text fallback; set `telegram.format` to `"plain"` to disable rendering. Each assistant message is added to the durable outbox before cake continues, so a restart can still deliver messages the turn already produced. Telegram rate-limit responses get bounded retries. Other failures or a crash during a send retain the chunk as failed/uncertain; `/status` shows the count and `/retry` explicitly resends it. Exactly-once delivery cannot be guaranteed after an ambiguous network failure, so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A permanently rejected chunk also stays available for explicit retry; inspect the local state/logs when necessary.
 
 Ordinary pending lane work resumes after a restart if no task was interrupted and no lane was already held. A held lane waits for `/resume`; `/stop` drops its queue instead. Keep the private state file: deleting it loses conversation bindings, lane queues, and deduplication progress. Corrupt state fails closed. Telegram only retains unreceived updates for up to 24 hours. [Bot API](https://core.telegram.org/bots/api#getting-updates)
 

@@ -22,8 +22,8 @@ import (
 type Telegram interface {
 	GetMe(context.Context) (telegram.BotInfo, error)
 	CreateTopic(context.Context, int64, string) (int64, error)
-	SendToThread(context.Context, int64, string, int64, int64, [][]telegram.InlineKeyboardButton) ([]telegram.Message, error)
-	Edit(context.Context, int64, int64, string, [][]telegram.InlineKeyboardButton) error
+	SendToThread(context.Context, int64, string, int64, int64, [][]telegram.InlineKeyboardButton, string) ([]telegram.Message, error)
+	Edit(context.Context, int64, int64, string, [][]telegram.InlineKeyboardButton, string) error
 	React(context.Context, int64, int64) error
 	Pin(context.Context, int64, int64) error
 	GetUpdates(context.Context, int64) ([]telegram.Update, error)
@@ -308,7 +308,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				}
 			}
 			run.lastText = ev.text
-			b.jobFeedback(run.job, text, nil)
+			b.assistantFeedback(run.job, text, nil)
 			if err := b.Store.Save(); err != nil {
 				ev.ack <- err
 				return err
@@ -345,6 +345,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if run.streamed && strings.TrimSpace(text) == strings.TrimSpace(run.lastText) {
 				text = ""
 			}
+			markdown := got.result.Err == nil && strings.TrimSpace(text) != ""
 			held := false
 			summary, hasSummary := summarizeTurn(got.result)
 			if !run.canceling && !got.result.Canceled && hasSummary {
@@ -390,7 +391,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 				if held {
 					buttons = b.laneButtons(d, s, job.Project)
 				}
-				b.jobFeedback(job, text, buttons)
+				if markdown {
+					b.assistantFeedback(job, text, buttons)
+				} else {
+					b.jobFeedback(job, text, buttons)
+				}
 			}
 			shouldCompact := !stopping && !held && !run.canceling && got.result.Err == nil && b.Config.Compaction.Enabled && sessionID != ""
 			if shouldCompact {
@@ -695,15 +700,31 @@ func (b *Bridge) projectLabel(project string) string {
 // several projects configured, the destination label keeps later messages
 // recognizable even when the user has switched context.
 func (b *Bridge) replyTo(chat int64, text string, replyToMessageID int64, project string) {
-	b.queueInThread(chat, text, replyToMessageID, 0, project, nil)
+	b.queueInThread(chat, text, replyToMessageID, 0, project, nil, false)
 }
 
-func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, threadID int64, project string, buttons [][]state.Button) {
-	text = b.projectLabel(project) + text
-	for i, chunk := range telegram.Split(text) {
+func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, threadID int64, project string, buttons [][]state.Button, markdown bool) {
+	prefix := b.projectLabel(project)
+	parseMode := ""
+	if b.Config.Telegram.Format == "html" {
+		if markdown {
+			text = telegram.MarkdownToHTML(text)
+		} else {
+			text = telegram.EscapeHTML(text)
+		}
+		prefix = telegram.EscapeHTML(prefix)
+		parseMode = "HTML"
+	}
+	text = prefix + text
+	chunks := telegram.Split(text)
+	if parseMode == "HTML" {
+		chunks = telegram.SplitHTML(text)
+	}
+	for i, chunk := range chunks {
 		reply := state.Reply{
 			ChatID:           chat,
 			Text:             chunk,
+			ParseMode:        parseMode,
 			ThreadID:         threadID,
 			ReplyToMessageID: replyToMessageID,
 			Project:          project,
@@ -736,7 +757,7 @@ func (b *Bridge) sendReply(ctx context.Context, reply state.Reply) ([]telegram.M
 		return nil, nil
 	}
 	if reply.EditID > 0 {
-		err := b.Telegram.Edit(ctx, reply.ChatID, reply.EditID, reply.Text, keyboard)
+		err := b.Telegram.Edit(ctx, reply.ChatID, reply.EditID, reply.Text, keyboard, reply.ParseMode)
 		if err == nil {
 			return []telegram.Message{{MessageID: reply.EditID}}, nil
 		}
@@ -745,7 +766,7 @@ func (b *Bridge) sendReply(ctx context.Context, reply state.Reply) ([]telegram.M
 			return nil, err
 		}
 	}
-	return b.Telegram.SendToThread(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID, reply.ThreadID, keyboard)
+	return b.Telegram.SendToThread(ctx, reply.ChatID, reply.Text, reply.ReplyToMessageID, reply.ThreadID, keyboard, reply.ParseMode)
 }
 
 func (b *Bridge) replyChat(chat int64) int64 {

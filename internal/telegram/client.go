@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -75,10 +76,11 @@ type Client struct {
 	token   string
 	baseURL string
 	http    *http.Client
+	logger  *log.Logger
 }
 
 func New(token string) *Client {
-	return &Client{token: token, baseURL: "https://api.telegram.org", http: &http.Client{Timeout: 45 * time.Second}}
+	return &Client{token: token, baseURL: "https://api.telegram.org", http: &http.Client{Timeout: 45 * time.Second}, logger: log.Default()}
 }
 
 type response struct {
@@ -100,6 +102,7 @@ type replyParameters struct {
 type apiError struct {
 	code, retryAfter                      int
 	missingThread, missingEdit, unchanged bool
+	parse                                 bool
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("Telegram API error (%d)", e.code) }
@@ -137,6 +140,7 @@ func (c *Client) call(ctx context.Context, method string, payload any) (json.Raw
 			missingThread: strings.Contains(envelope.Description, "message thread not found") || strings.Contains(envelope.Description, "TOPIC_DELETED"),
 			missingEdit:   strings.Contains(envelope.Description, "message to edit not found"),
 			unchanged:     strings.Contains(envelope.Description, "message is not modified"),
+			parse:         strings.Contains(envelope.Description, "can't parse entities") || strings.Contains(envelope.Description, "unsupported start tag") || strings.Contains(envelope.Description, "unexpected end tag") || strings.Contains(envelope.Description, "can't find end tag"),
 		}
 	}
 	return envelope.Result, nil
@@ -188,7 +192,7 @@ func (c *Client) SetMyCommands(ctx context.Context, chatID int64, commands []Bot
 // messages. replyToMessageID, when positive, threads the first and subsequent
 // chunks to that message.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, replyToMessageID int64) ([]Message, error) {
-	return c.sendMessage(ctx, chatID, text, replyToMessageID, 0, nil)
+	return c.sendMessage(ctx, chatID, text, replyToMessageID, 0, nil, "")
 }
 
 // SendMessageWithKeyboard is SendMessage with one inline keyboard attached to
@@ -197,20 +201,24 @@ func (c *Client) SendMessageWithKeyboard(ctx context.Context, chatID int64, text
 	if len(keyboard) == 0 {
 		return c.SendMessage(ctx, chatID, text, replyToMessageID)
 	}
-	return c.SendToThread(ctx, chatID, text, replyToMessageID, 0, keyboard)
+	return c.SendToThread(ctx, chatID, text, replyToMessageID, 0, keyboard, "")
 }
 
-func (c *Client) SendToThread(ctx context.Context, chatID int64, text string, replyID, threadID int64, keyboard [][]InlineKeyboardButton) ([]Message, error) {
+func (c *Client) SendToThread(ctx context.Context, chatID int64, text string, replyID, threadID int64, keyboard [][]InlineKeyboardButton, parseMode string) ([]Message, error) {
 	var markup *InlineKeyboardMarkup
 	if len(keyboard) > 0 {
 		markup = &InlineKeyboardMarkup{InlineKeyboard: keyboard}
 	}
-	return c.sendMessage(ctx, chatID, text, replyID, threadID, markup)
+	return c.sendMessage(ctx, chatID, text, replyID, threadID, markup, parseMode)
 }
 
-func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, markup *InlineKeyboardMarkup) ([]Message, error) {
+func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, markup *InlineKeyboardMarkup, parseMode string) ([]Message, error) {
+	chunks := Split(text)
+	if parseMode == "HTML" {
+		chunks = SplitHTML(text)
+	}
 	var sent []Message
-	for i, chunk := range Split(text) {
+	for i, chunk := range chunks {
 		for attempt := 0; ; attempt++ {
 			var reply *replyParameters
 			if replyToMessageID > 0 {
@@ -220,18 +228,29 @@ func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, rep
 			if i == 0 {
 				chunkMarkup = markup
 			}
-			result, err := c.call(ctx, "sendMessage", struct {
+			payload := struct {
 				ChatID             int64  `json:"chat_id"`
 				Text               string `json:"text"`
+				ParseMode          string `json:"parse_mode,omitempty"`
 				LinkPreviewOptions struct {
 					IsDisabled bool `json:"is_disabled"`
 				} `json:"link_preview_options"`
 				ThreadID        int64                 `json:"message_thread_id,omitempty"`
 				ReplyParameters *replyParameters      `json:"reply_parameters,omitempty"`
 				ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-			}{chatID, chunk, struct {
+			}{chatID, chunk, parseMode, struct {
 				IsDisabled bool `json:"is_disabled"`
-			}{true}, threadID, reply, chunkMarkup})
+			}{true}, threadID, reply, chunkMarkup}
+			result, err := c.call(ctx, "sendMessage", payload)
+			if err != nil && parseMode == "HTML" {
+				var api *apiError
+				if errors.As(err, &api) && api.parse {
+					c.logger.Printf("Telegram rejected HTML formatting; resending chunk as plain text")
+					payload.Text = StripHTML(chunk)
+					payload.ParseMode = ""
+					result, err = c.call(ctx, "sendMessage", payload)
+				}
+			}
 			if err == nil {
 				var message Message
 				if err := json.Unmarshal(result, &message); err != nil || message.MessageID <= 0 {
@@ -316,8 +335,23 @@ func (c *Client) React(ctx context.Context, chat, message int64) error {
 	return err
 }
 
-func (c *Client) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]InlineKeyboardButton) error {
-	_, err := c.call(ctx, "editMessageText", map[string]any{"chat_id": chat, "message_id": message, "text": text, "reply_markup": InlineKeyboardMarkup{InlineKeyboard: keyboard}})
+func (c *Client) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]InlineKeyboardButton, parseMode string) error {
+	payload := map[string]any{"chat_id": chat, "message_id": message, "text": text, "reply_markup": InlineKeyboardMarkup{InlineKeyboard: keyboard}}
+	if parseMode != "" {
+		payload["parse_mode"] = parseMode
+	}
+	err := c.callEdit(ctx, payload)
+	if err != nil && parseMode == "HTML" && ParseError(err) {
+		c.logger.Printf("Telegram rejected HTML formatting; resending edit as plain text")
+		payload["text"] = StripHTML(text)
+		delete(payload, "parse_mode")
+		err = c.callEdit(ctx, payload)
+	}
+	return err
+}
+
+func (c *Client) callEdit(ctx context.Context, payload map[string]any) error {
+	_, err := c.call(ctx, "editMessageText", payload)
 	var api *apiError
 	if errors.As(err, &api) && api.unchanged {
 		return nil
@@ -328,6 +362,13 @@ func (c *Client) Edit(ctx context.Context, chat, message int64, text string, key
 func (c *Client) Pin(ctx context.Context, chat, message int64) error {
 	_, err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": chat, "message_id": message, "disable_notification": true})
 	return err
+}
+
+// ParseError reports a Telegram HTML parse failure that can be retried as
+// plain text.
+func ParseError(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.parse
 }
 
 // MissingEdit reports a deleted feedback message that can be replaced.

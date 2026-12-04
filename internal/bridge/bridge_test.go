@@ -29,6 +29,7 @@ type sentMessage struct {
 	ChatID           int64
 	ReplyToMessageID int64
 	Text             string
+	ParseMode        string
 	Buttons          [][]telegram.InlineKeyboardButton
 }
 
@@ -74,11 +75,11 @@ func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram
 		return nil, ctx.Err()
 	}
 }
-func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
+func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, keyboard [][]telegram.InlineKeyboardButton, parseMode string) ([]telegram.Message, error) {
 	id := f.nextID.Add(1)
 	message := telegram.Message{MessageID: id, Chat: telegram.Chat{ID: chatID}, Text: text}
 	select {
-	case f.delivered <- sentMessage{ID: id, ThreadID: threadID, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text, Buttons: keyboard}:
+	case f.delivered <- sentMessage{ID: id, ThreadID: threadID, ChatID: chatID, ReplyToMessageID: replyToMessageID, Text: text, ParseMode: parseMode, Buttons: keyboard}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -98,8 +99,8 @@ func (f *fakeTelegram) CreateTopic(ctx context.Context, chat int64, name string)
 	f.created = append(f.created, name)
 	return int64(100 + len(f.created)), f.createErr
 }
-func (f *fakeTelegram) SendToThread(ctx context.Context, chat int64, text string, reply, thread int64, keyboard [][]telegram.InlineKeyboardButton) ([]telegram.Message, error) {
-	return f.send(ctx, chat, text, reply, thread, keyboard)
+func (f *fakeTelegram) SendToThread(ctx context.Context, chat int64, text string, reply, thread int64, keyboard [][]telegram.InlineKeyboardButton, parseMode string) ([]telegram.Message, error) {
+	return f.send(ctx, chat, text, reply, thread, keyboard, parseMode)
 }
 func (f *fakeTelegram) React(ctx context.Context, chat, message int64) error {
 	f.reactions <- message
@@ -109,8 +110,8 @@ func (f *fakeTelegram) Pin(ctx context.Context, chat, message int64) error {
 	f.pins <- message
 	return nil
 }
-func (f *fakeTelegram) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]telegram.InlineKeyboardButton) error {
-	f.edits <- sentMessage{ChatID: chat, ID: message, Text: text, Buttons: keyboard}
+func (f *fakeTelegram) Edit(ctx context.Context, chat, message int64, text string, keyboard [][]telegram.InlineKeyboardButton, parseMode string) error {
+	f.edits <- sentMessage{ChatID: chat, ID: message, Text: text, ParseMode: parseMode, Buttons: keyboard}
 	return nil
 }
 

@@ -20,11 +20,17 @@ type Config struct {
 	Lanes          Lanes             `json:"lanes"`
 	Routing        Routing           `json:"routing"`
 	Telemetry      Telemetry         `json:"telemetry"`
+	Telegram       Telegram          `json:"telegram"`
 }
 
 // Telemetry controls the compact turn summary appended to replies.
 type Telemetry struct {
 	Footer bool `json:"footer"`
+}
+
+// Telegram controls outbound message rendering.
+type Telegram struct {
+	Format string `json:"format"`
 }
 
 // Routing configures deterministic project selection for ordinary messages.
@@ -54,6 +60,7 @@ func Load(path string) (Config, error) {
 		Lanes:     Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:   Routing{Reply: true, Prefix: true},
 		Telemetry: Telemetry{Footer: true},
+		Telegram:  Telegram{Format: "html"},
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -73,6 +80,12 @@ func Load(path string) (Config, error) {
 	}
 	if c.Routing.Topics != "off" && c.Routing.Topics != "auto" {
 		return c, errors.New("routing.topics must be off or auto")
+	}
+	if c.Telegram.Format == "" {
+		c.Telegram.Format = "html"
+	}
+	if c.Telegram.Format != "html" && c.Telegram.Format != "plain" {
+		return c, errors.New("telegram.format must be html or plain")
 	}
 	if c.OwnerID <= 0 {
 		return c, errors.New("owner_id must be your positive numeric Telegram user ID")

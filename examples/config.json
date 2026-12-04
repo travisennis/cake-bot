@@ -19,6 +19,9 @@
   "telemetry": {
     "footer": true
   },
+  "telegram": {
+    "format": "html"
+  },
   "compaction": {
     "enabled": false,
     "binary": "cake-compact",

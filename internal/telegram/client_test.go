@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +22,7 @@ func fixture(t *testing.T, handler http.HandlerFunc) *Client {
 	c := New("secret-token")
 	c.baseURL = s.URL
 	c.http = s.Client()
+	c.logger = log.New(io.Discard, "", 0)
 	return c
 }
 
@@ -179,6 +182,63 @@ func TestSendChunksPlainText(t *testing.T) {
 	}
 	if len(sent) != 3 || sent[0].MessageID != 1 || sent[2].MessageID != 3 {
 		t.Fatalf("sent = %+v", sent)
+	}
+}
+
+func TestSendToThreadHTMLParseFallback(t *testing.T) {
+	var payloads []map[string]any
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		payloads = append(payloads, p)
+		if len(payloads) == 1 {
+			fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":7}}`)
+	})
+	sent, err := c.SendToThread(context.Background(), 9, "<b>hello</b>", 0, 0, nil, "HTML")
+	if err != nil || len(sent) != 1 || sent[0].MessageID != 7 {
+		t.Fatalf("sent=%+v err=%v", sent, err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("calls = %d, want 2", len(payloads))
+	}
+	if payloads[0]["parse_mode"] != "HTML" || payloads[0]["text"] != "<b>hello</b>" {
+		t.Fatalf("first payload = %+v", payloads[0])
+	}
+	if _, ok := payloads[1]["parse_mode"]; ok || payloads[1]["text"] != "hello" {
+		t.Fatalf("fallback payload = %+v", payloads[1])
+	}
+}
+
+func TestEditHTMLParseFallback(t *testing.T) {
+	var payloads []map[string]any
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var p map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		payloads = append(payloads, p)
+		if len(payloads) == 1 {
+			fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unexpected end tag"}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	})
+	if err := c.Edit(context.Background(), 9, 4, "<b>hello", nil, "HTML"); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("calls = %d, want 2", len(payloads))
+	}
+	if payloads[0]["parse_mode"] != "HTML" {
+		t.Fatalf("first payload = %+v", payloads[0])
+	}
+	if _, ok := payloads[1]["parse_mode"]; ok || payloads[1]["text"] != "hello" {
+		t.Fatalf("fallback payload = %+v", payloads[1])
 	}
 }
 
@@ -362,11 +422,11 @@ func TestProjectTopicAndFeedbackRequests(t *testing.T) {
 	if err != nil || id != 77 {
 		t.Fatal(id, err)
 	}
-	sent, err := c.SendToThread(ctx, 3, "open", 0, id, [][]InlineKeyboardButton{{{Text: "cake", URL: "https://t.me/fixture_bot/77"}}})
+	sent, err := c.SendToThread(ctx, 3, "open", 0, id, [][]InlineKeyboardButton{{{Text: "cake", URL: "https://t.me/fixture_bot/77"}}}, "")
 	if err != nil || len(sent) != 1 || sent[0].MessageID != 12 {
 		t.Fatal(sent, err)
 	}
-	if err := c.Edit(ctx, 3, 12, "Current project", [][]InlineKeyboardButton{{{Text: "Switch", CallbackData: "picker"}}}); err != nil {
+	if err := c.Edit(ctx, 3, 12, "Current project", [][]InlineKeyboardButton{{{Text: "Switch", CallbackData: "picker"}}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Pin(ctx, 3, 12); err != nil {

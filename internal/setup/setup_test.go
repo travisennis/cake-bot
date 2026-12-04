@@ -100,6 +100,7 @@ func writeTestConfig(t *testing.T, path, statePath, projectDir string) {
 		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
+		Telegram:       config.Telegram{Format: "html"},
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -416,6 +417,9 @@ func TestSetupWritesPrivateConfig(t *testing.T) {
 	}
 	if !cfg.Telemetry.Footer {
 		t.Fatal("telemetry footer must default to true")
+	}
+	if cfg.Telegram.Format != "html" {
+		t.Fatalf("telegram format = %q, want html", cfg.Telegram.Format)
 	}
 }
 

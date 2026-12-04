@@ -74,6 +74,7 @@ type Reply struct {
 	PinID            int64      `json:"pin_id,omitempty"`
 	ChatID           int64      `json:"chat_id"`
 	Text             string     `json:"text"`
+	ParseMode        string     `json:"parse_mode,omitempty"`
 	ReplyToMessageID int64      `json:"reply_to_message_id,omitempty"`
 	Project          string     `json:"project,omitempty"`
 	Buttons          [][]Button `json:"buttons,omitempty"`

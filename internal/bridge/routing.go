@@ -43,7 +43,7 @@ func matches(names []string, alias string) []string {
 }
 
 func (b *Bridge) respond(m *telegram.Message, text, project string, buttons [][]state.Button) {
-	b.queueInThread(m.Chat.ID, text, m.MessageID, m.MessageThreadID, project, buttons)
+	b.queueInThread(m.Chat.ID, text, m.MessageID, m.MessageThreadID, project, buttons, false)
 }
 
 func sourceReply(m *telegram.Message, thread int64) int64 {
@@ -62,11 +62,15 @@ func (b *Bridge) targetThread(project string) int64 {
 
 func (b *Bridge) respondToProject(m *telegram.Message, text, project string, buttons [][]state.Button) {
 	thread := b.targetThread(project)
-	b.queueInThread(m.Chat.ID, text, sourceReply(m, thread), thread, project, buttons)
+	b.queueInThread(m.Chat.ID, text, sourceReply(m, thread), thread, project, buttons, false)
 }
 
 func (b *Bridge) jobFeedback(job state.Job, text string, buttons [][]state.Button) {
-	b.queueInThread(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.ThreadID, job.Project, buttons)
+	b.queueInThread(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.ThreadID, job.Project, buttons, false)
+}
+
+func (b *Bridge) assistantFeedback(job state.Job, text string, buttons [][]state.Button) {
+	b.queueInThread(b.replyChat(job.ChatID), text, job.ReplyToMessageID, job.ThreadID, job.Project, buttons, true)
 }
 
 // routeInput resolves tasks and project controls before either can mutate a lane.

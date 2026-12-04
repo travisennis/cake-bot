@@ -102,6 +102,37 @@ func TestLoadRoutingDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadTelegramFormatDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	base := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q`, dir, filepath.Join(dir, "state.json"))
+	for _, tc := range []struct {
+		name   string
+		extra  string
+		format string
+		bad    bool
+	}{
+		{"omitted", "}", "html", false},
+		{"empty object", `,"telegram":{}}`, "html", false},
+		{"html", `,"telegram":{"format":"html"}}`, "html", false},
+		{"plain", `,"telegram":{"format":"plain"}}`, "plain", false},
+		{"invalid", `,"telegram":{"format":"markdown"}}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(base+tc.extra), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(path)
+			if (err != nil) != tc.bad {
+				t.Fatalf("error = %v", err)
+			}
+			if err == nil && c.Telegram.Format != tc.format {
+				t.Fatalf("format = %q, want %q", c.Telegram.Format, tc.format)
+			}
+		})
+	}
+}
+
 func TestLoadTelemetryDefaultsAndOverrides(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -182,6 +213,9 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	}
 	if !loaded.Telemetry.Footer {
 		t.Fatal("example telemetry footer must default to true")
+	}
+	if loaded.Telegram.Format != "html" {
+		t.Fatalf("example telegram format = %q, want html", loaded.Telegram.Format)
 	}
 }
 

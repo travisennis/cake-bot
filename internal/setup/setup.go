@@ -191,6 +191,7 @@ func Run(opts Options, deps Deps) error {
 		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
+		Telegram:       config.Telegram{Format: "html"},
 		Compaction:     config.Compaction{Enabled: false, Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000},
 	}
 	if err := writeFileAtomic(opts.Paths.TokenPath, []byte(token), 0600); err != nil {
