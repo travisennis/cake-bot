@@ -265,6 +265,8 @@ Enable forum topics for your bot in Telegram, check that `-check-bot` reports `h
 
 In a project topic, text and project controls address that project. In General with several projects, sending ordinary text opens a one-time destination picker. Output, queue notices and resends go to the selected topic. When private topics are unavailable, the shared-chat picker remains available.
 
+At startup the bridge retries a transient `getMe` failure with bounded backoff. It caches the bot username in saved state; during a later outage, that cached identity keeps existing topic bindings routing, while new topic creation waits for a successful identity check. A definitive `has_topics_enabled=false` disables topic routing and logs the reason. A rejected bot token fails startup with a clear error. When topic routing is disabled, the shared-chat picker remains available.
+
 If Telegram loses a topic-creation response, inspect the owner's chat for the topic before creating a replacement. Open the intended topic and send `/bind <project>` to attach it. Use the same command in a replacement for a deleted topic after the active turn finishes. Rebinding redirects queued work and retained output addressed to the old topic. Send `/resend` to deliver retained replies. The bridge saves creation intent before calling Telegram so restarting cannot create a duplicate.
 
 ## Context compaction

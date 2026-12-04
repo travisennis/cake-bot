@@ -3,26 +3,55 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
 )
+
+const topicIdentityAttempts = 3
 
 func (b *Bridge) setupTopics(ctx context.Context, d *state.Data, names []string) error {
 	b.topicBot = ""
 	if b.Config.Routing.Topics != "auto" {
 		return nil
 	}
-	info, err := b.Telegram.GetMe(ctx)
+	info, err := b.lookupTopicBot(ctx)
 	if err == nil && d.BotID != 0 && d.BotID != info.ID {
 		return fmt.Errorf("saved topics belong to a different bot")
 	}
-	if err != nil || !info.HasTopicsEnabled || info.Username == "" {
-		b.Logger.Print("Private topics unavailable; using the shared-chat picker")
-		return nil
+	if err != nil {
+		switch code := telegram.ErrorCode(err); {
+		case code == 401:
+			return fmt.Errorf("Telegram getMe rejected credentials (401); check the bot token: %w", err)
+		case !topicTransientError(err):
+			return b.disableTopics(d, fmt.Sprintf("Private topics disabled: Telegram getMe failed: %v", err))
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case d.BotUsername != "":
+			b.topicBot = d.BotUsername
+			b.Logger.Printf("Private topics degraded: Telegram getMe failed after %d attempts: %v; keeping cached identity @%s for existing topic bindings", topicIdentityAttempts, err, d.BotUsername)
+			return nil
+		default:
+			b.Logger.Printf("Private topics unavailable: Telegram getMe failed after %d attempts: %v; using the shared-chat picker", topicIdentityAttempts, err)
+			return nil
+		}
+	}
+	if !info.HasTopicsEnabled || info.Username == "" {
+		reason := "Private topics unavailable: Telegram reports has_topics_enabled=false"
+		if info.Username == "" {
+			reason = "Private topics disabled: Telegram getMe returned no bot username"
+		}
+		return b.disableTopics(d, reason)
 	}
 	b.topicBot = info.Username
-	d.BotID = info.ID
+	if d.BotID != info.ID || d.BotUsername != info.Username {
+		d.BotID = info.ID
+		d.BotUsername = info.Username
+		if err := b.Store.Save(); err != nil {
+			return err
+		}
+	}
 	if d.Topics == nil {
 		d.Topics = map[string]int64{}
 	}
@@ -50,6 +79,61 @@ func (b *Bridge) setupTopics(ctx context.Context, d *state.Data, names []string)
 		}
 	}
 	return nil
+}
+
+func (b *Bridge) lookupTopicBot(ctx context.Context) (telegram.BotInfo, error) {
+	var lastErr error
+	for attempt := 1; attempt <= topicIdentityAttempts; attempt++ {
+		info, err := b.Telegram.GetMe(ctx)
+		if err == nil {
+			return info, nil
+		}
+		lastErr = err
+		if !topicTransientError(err) || attempt == topicIdentityAttempts {
+			break
+		}
+		delay := b.topicBackoff(attempt)
+		if delay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return telegram.BotInfo{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return telegram.BotInfo{}, lastErr
+}
+
+func (b *Bridge) topicBackoff(attempt int) time.Duration {
+	if b.topicRetry != nil {
+		return b.topicRetry(attempt)
+	}
+	delay := 500 * time.Millisecond
+	for i := 1; i < attempt && delay < 2*time.Second; i++ {
+		delay *= 2
+	}
+	if delay > 2*time.Second {
+		return 2 * time.Second
+	}
+	return delay
+}
+
+func topicTransientError(err error) bool {
+	code := telegram.ErrorCode(err)
+	return code == 0 || code == 429 || code >= 500
+}
+
+func (b *Bridge) disableTopics(d *state.Data, reason string) error {
+	b.topicBot = ""
+	b.Logger.Printf("%s; using the shared-chat picker", reason)
+	if d.BotUsername == "" {
+		return nil
+	}
+	d.BotUsername = ""
+	return b.Store.Save()
 }
 
 func (b *Bridge) hasTopics() bool {

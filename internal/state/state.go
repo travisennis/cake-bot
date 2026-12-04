@@ -121,6 +121,7 @@ type Data struct {
 	// A zero thread ID records creation intent before contacting Telegram.
 	Topics          map[string]int64        `json:"topics,omitempty"`
 	BotID           int64                   `json:"bot_id,omitempty"`
+	BotUsername     string                  `json:"bot_username,omitempty"`
 	DirectoryID     int64                   `json:"directory_id,omitempty"`
 	Receipts        map[string]BurstReceipt `json:"burst_receipts,omitempty"`
 	OwnerID         int64                   `json:"owner_id,omitempty"`

@@ -64,6 +64,7 @@ type Bridge struct {
 	topicBot  string
 
 	typingInterval time.Duration
+	topicRetry     func(int) time.Duration
 }
 type batch struct {
 	updates []telegram.Update

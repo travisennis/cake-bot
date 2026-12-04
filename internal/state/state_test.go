@@ -20,6 +20,9 @@ func TestPersistence(t *testing.T) {
 	want := Data{
 		Offset:      42,
 		DefaultLane: "cake",
+		BotID:       9,
+		BotUsername: "fixture_bot",
+		Topics:      map[string]int64{"cake": 101},
 		Sessions:    map[string]string{"cake": "session"},
 		ReplyIndex:  []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{

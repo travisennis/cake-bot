@@ -1,10 +1,13 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/state"
@@ -232,6 +235,117 @@ func TestUnavailableAndUncertainTopicsKeepSharedChatUsable(t *testing.T) {
 		if len(next.tg.created) != want {
 			t.Fatal(next.tg.created)
 		}
+	}
+}
+
+func TestTransientGetMeFailureFollowedBySuccessKeepsTopicRouting(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake"}, func(d *state.Data) {
+		d.BotID = 9
+		d.Topics = map[string]int64{"cake": 101}
+	}, "", nil, func(b *Bridge) {
+		topicMode(b)
+		tg := b.Telegram.(*fakeTelegram)
+		tg.getMeErrs = []error{errors.New("fixture transport failure"), telegram.NewAPIError(503, 0)}
+		b.topicRetry = func(int) time.Duration { return 0 }
+	})
+	h.tg.updates <- []telegram.Update{inTopic(1, 101, "after retry")}
+	call := receive(t, h.r.calls)
+	if call.dir != h.dirs["cake"] {
+		t.Fatal(call)
+	}
+	call.finish <- runner.Result{Text: "done"}
+	h.sent(t, "done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if got := h.tg.getMeCalls.Load(); got != 3 {
+		t.Fatalf("getMe calls = %d, want 3", got)
+	}
+	if h.b.Store.Data.BotID != 9 || h.b.Store.Data.BotUsername != "fixture_bot" {
+		t.Fatalf("cached identity = %+v", h.b.Store.Data)
+	}
+}
+
+func TestCachedBotKeepsTopicRoutingDuringGetMeOutage(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake"}, func(d *state.Data) {
+		d.BotID = 9
+		d.BotUsername = "fixture_bot"
+		d.Topics = map[string]int64{"cake": 101}
+	}, "", nil, func(b *Bridge) {
+		topicMode(b)
+		b.Telegram.(*fakeTelegram).getMeErr = errors.New("fixture network outage")
+		b.topicRetry = func(int) time.Duration { return 0 }
+	})
+	h.tg.updates <- []telegram.Update{inTopic(1, 101, "during outage")}
+	call := receive(t, h.r.calls)
+	if call.dir != h.dirs["cake"] {
+		t.Fatal(call)
+	}
+	call.finish <- runner.Result{Text: "done"}
+	h.sent(t, "done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if h.b.topicBot != "fixture_bot" || h.b.topicProject(101) != "cake" {
+		t.Fatalf("cached topic route = %q, %q", h.b.topicBot, h.b.topicProject(101))
+	}
+	if got := h.tg.getMeCalls.Load(); got != topicIdentityAttempts {
+		t.Fatalf("getMe calls = %d, want %d", got, topicIdentityAttempts)
+	}
+	if len(h.tg.created) != 0 {
+		t.Fatalf("created topics during outage: %v", h.tg.created)
+	}
+}
+
+func TestDefinitiveTopicUnavailabilityDisablesRouting(t *testing.T) {
+	var logs bytes.Buffer
+	h := newHarnessProjects(t, []string{"cake"}, func(d *state.Data) {
+		d.BotID = 9
+		d.BotUsername = "fixture_bot"
+		d.Topics = map[string]int64{"cake": 101}
+	}, "", nil, func(b *Bridge) {
+		topicMode(b)
+		b.Telegram.(*fakeTelegram).info.HasTopicsEnabled = false
+		b.Logger = log.New(&logs, "", 0)
+	})
+	h.tg.updates <- []telegram.Update{inTopic(1, 101, "unbound")}
+	h.delivered(t, "Choose a project for this message.")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if h.b.topicBot != "" || h.b.topicProject(101) != "" {
+		t.Fatalf("topic routing stayed enabled: %q", h.b.topicBot)
+	}
+	if len(h.tg.created) != 0 {
+		t.Fatalf("created topics while unsupported: %v", h.tg.created)
+	}
+	if h.b.Store.Data.BotUsername != "" {
+		t.Fatalf("cached identity was kept: %q", h.b.Store.Data.BotUsername)
+	}
+	if !strings.Contains(logs.String(), "has_topics_enabled=false") {
+		t.Fatalf("missing definitive topic log: %q", logs.String())
+	}
+}
+
+func TestInvalidBotIdentityFailsClosed(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake"}, func(d *state.Data) {
+		d.BotID = 9
+		d.BotUsername = "fixture_bot"
+		d.Topics = map[string]int64{"cake": 101}
+	}, "", nil, func(b *Bridge) {
+		topicMode(b)
+		b.Telegram.(*fakeTelegram).getMeErr = telegram.NewAPIError(401, 0)
+		b.topicRetry = func(int) time.Duration { return 0 }
+	})
+	waitClosed(t, h.done)
+	if h.err == nil || !strings.Contains(h.err.Error(), "401") || !strings.Contains(h.err.Error(), "bot token") {
+		t.Fatalf("identity error = %v", h.err)
+	}
+	if h.b.topicBot != "" {
+		t.Fatalf("topic routing stayed enabled: %q", h.b.topicBot)
 	}
 }
 

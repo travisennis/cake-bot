@@ -60,6 +60,9 @@ type fakeTelegram struct {
 	commandErr  error
 	updatesErr  error
 	info        telegram.BotInfo
+	getMeErrs   []error
+	getMeErr    error
+	getMeCalls  atomic.Int64
 	createErr   error
 	created     []string
 	reactions   chan int64
@@ -105,7 +108,13 @@ func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, repl
 	return []telegram.Message{message}, nil
 }
 
-func (f *fakeTelegram) GetMe(context.Context) (telegram.BotInfo, error) { return f.info, nil }
+func (f *fakeTelegram) GetMe(context.Context) (telegram.BotInfo, error) {
+	n := int(f.getMeCalls.Add(1))
+	if n <= len(f.getMeErrs) {
+		return telegram.BotInfo{}, f.getMeErrs[n-1]
+	}
+	return f.info, f.getMeErr
+}
 func (f *fakeTelegram) CreateTopic(ctx context.Context, chat int64, name string) (int64, error) {
 	f.created = append(f.created, name)
 	return int64(100 + len(f.created)), f.createErr
