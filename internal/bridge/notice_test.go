@@ -15,7 +15,7 @@ import (
 
 func TestSanitizeFailureNoticeStripsTerminalSequences(t *testing.T) {
 	input := "\x1b[31mError:\x1b[0m \x1b]8;;https://example.com\x07link\x1b]8;;\x1b\\ failed" +
-		"\n\u009b31mC1 CSI\u009b0m \x1bPpayload\x1b\\done"
+		"\n\u009b31mC1 CSI\u009b0m \x1bPpayload\x1b\\\u0090dcs\u009c\u0098sos\u009c\u009epm\u009c\u009fapc\u009cdone"
 	want := "Error: link failed\nC1 CSI done"
 	if got := sanitizeFailureNotice(input); got != want {
 		t.Fatalf("sanitizeFailureNotice() = %q, want %q", got, want)

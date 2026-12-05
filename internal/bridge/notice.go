@@ -80,6 +80,10 @@ func stripTerminalSequences(text string) string {
 			i = skipStringSequence(runes, i+1)
 			continue
 		}
+		if r == 0x90 || r == 0x98 || r == 0x9e || r == 0x9f { // C1 DCS/SOS/PM/APC
+			i = skipStringSequence(runes, i+1)
+			continue
+		}
 		if r >= 0x80 && r <= 0x9f { // other C1 controls
 			i++
 			continue
