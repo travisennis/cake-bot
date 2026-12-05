@@ -389,10 +389,17 @@ func (b *Bridge) Run(ctx context.Context) error {
 				lane.Failed = nil
 			}
 			if got.result.Err != nil {
+				b.Logger.Printf("cake task failed for project %s (exit %d): %v", job.Project, got.result.ExitCode, got.result.Err)
+				// The runner already appends stderr to Err. Log it separately only
+				// when the error does not carry it, so the service log keeps the
+				// full captured stderr without duplicating every failure.
+				if got.result.Stderr != "" && !strings.Contains(got.result.Err.Error(), got.result.Stderr) {
+					b.Logger.Printf("cake stderr for project %s:\n%s", job.Project, got.result.Stderr)
+				}
 				if text != "" {
 					text += "\n\n"
 				}
-				text += "Task stopped: " + got.result.Err.Error()
+				text += "Task stopped: " + sanitizeFailureNotice(got.result.Err.Error())
 				if hint := b.environmentHint(got.result.Err); hint != "" {
 					text += "\n" + hint
 				}
@@ -1547,7 +1554,7 @@ func statusLaneLine(name string, lane *state.Lane, run *jobRun) string {
 	}
 	if lane != nil && lane.Failed != nil {
 		line += "\n  failed: " + statusPreview(lane.Failed.Job.Label())
-		if detail := statusPreview(lane.Failed.Error); detail != "" {
+		if detail := statusPreview(sanitizeFailureNotice(lane.Failed.Error)); detail != "" {
 			line += " (" + detail + ")"
 		}
 	}

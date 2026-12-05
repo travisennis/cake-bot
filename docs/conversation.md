@@ -37,8 +37,13 @@ A failed turn holds its lane, retains its prompt and error, and keeps pending
 follow-ups. Its notice and `/status` offer **Retry failed task**, **Run
 pending**, **Discard failed task**, and a pending-work discard. A changed lane
 expires the old buttons. Retrying may repeat partial file changes; the failed
-task runs alone before queued follow-ups. While a lane is held, new tasks and
-`/new` for it are refused. `/resume` releases the lane, clears the retained
+task runs alone before queued follow-ups. Failure notices and the retained-error
+detail in `/status` are plain text: terminal escape sequences and non-printing
+control characters are stripped, repeated blank lines collapse to one, and the
+detail is cut at 1,500 characters with a `… (truncated)` marker. The service log
+keeps the captured stderr unchanged for diagnosis; with empty stderr the notice
+keeps cake's exit status and generic error text. While a lane is held, new tasks
+and `/new` for it are refused. `/resume` releases the lane, clears the retained
 failure, and runs pending messages without retrying; `/stop` drops all of it
 instead. `/continue` and `/cancel` remain aliases for those commands.
 
