@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,66 @@ func TestGetUpdatesCallbackQuery(t *testing.T) {
 	cq := u[0].CallbackQuery
 	if cq.ID != "cb-1" || cq.From == nil || cq.From.ID != 7 || cq.Message == nil || cq.Message.MessageID != 9 || cq.Data != "project:b" {
 		t.Fatalf("callback query = %+v", cq)
+	}
+}
+
+func TestMessageDecodesAttachments(t *testing.T) {
+	var u Update
+	if err := json.Unmarshal([]byte(`{"update_id":1,"message":{"message_id":2,"chat":{"id":3,"type":"private"},"caption":"look","document":{"file_id":"doc","file_name":"report.pdf","file_size":12},"photo":[{"file_id":"small","width":10,"height":10,"file_size":3},{"file_id":"large","width":100,"height":80,"file_size":9}],"voice":{"file_id":"voice"}}}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	m := u.Message
+	if m.Caption != "look" || m.Document == nil || m.Document.FileID != "doc" || m.Document.FileName != "report.pdf" || m.Document.FileSize != 12 || len(m.Photo) != 2 || m.Photo[1].FileID != "large" || m.Voice == nil {
+		t.Fatalf("message = %+v", m)
+	}
+}
+
+func TestGetFileAndDownloadFile(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/botsecret-token/getFile":
+			var p map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+				t.Error(err)
+			}
+			if p["file_id"] != "file-1" {
+				t.Errorf("file_id = %q", p["file_id"])
+			}
+			fmt.Fprint(w, `{"ok":true,"result":{"file_id":"file-1","file_size":5,"file_path":"documents/report.pdf"}}`)
+		case "/file/botsecret-token/documents/report.pdf":
+			fmt.Fprint(w, "hello")
+		default:
+			t.Errorf("path = %s", r.URL.Path)
+		}
+	})
+	file, err := c.GetFile(context.Background(), "file-1")
+	if err != nil || file.FilePath != "documents/report.pdf" || file.FileSize != 5 {
+		t.Fatalf("file=%+v err=%v", file, err)
+	}
+	var out bytes.Buffer
+	if err := c.DownloadFile(context.Background(), file.FilePath, &out, 10); err != nil || out.String() != "hello" {
+		t.Fatalf("download=%q err=%v", out.String(), err)
+	}
+}
+
+func TestDownloadFileEnforcesLimitWithoutLeakingToken(t *testing.T) {
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		_, _ = w.Write([]byte("0123456789"))
+	})
+	var out bytes.Buffer
+	err := c.DownloadFile(context.Background(), "documents/report.pdf", &out, 4)
+	if !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-token") || strings.Contains(err.Error(), "http") {
+		t.Fatalf("error leaked the download URL: %v", err)
+	}
+	if out.Len() > 5 {
+		t.Fatalf("wrote %d bytes past the limit", out.Len())
 	}
 }
 

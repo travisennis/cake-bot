@@ -50,27 +50,32 @@ type commandRegistration struct {
 }
 
 type fakeTelegram struct {
-	updates     chan []telegram.Update
-	offsets     chan int64
-	sent        chan string
-	delivered   chan sentMessage
-	answered    chan answeredCallback
-	commands    chan commandRegistration
-	chatActions chan chatAction
-	commandErr  error
-	updatesErr  error
-	info        telegram.BotInfo
-	getMeErrs   []error
-	getMeErr    error
-	getMeCalls  atomic.Int64
-	createErr   error
-	created     []string
-	reactions   chan int64
-	reactionErr error
-	edits       chan sentMessage
-	pins        chan int64
-	failText    string
-	nextID      atomic.Int64
+	updates        chan []telegram.Update
+	offsets        chan int64
+	sent           chan string
+	delivered      chan sentMessage
+	answered       chan answeredCallback
+	commands       chan commandRegistration
+	chatActions    chan chatAction
+	commandErr     error
+	updatesErr     error
+	info           telegram.BotInfo
+	getMeErrs      []error
+	getMeErr       error
+	getMeCalls     atomic.Int64
+	files          map[string]telegram.File
+	fileContents   map[string][]byte
+	requestedFiles chan string
+	getFileErr     error
+	downloadErr    error
+	createErr      error
+	created        []string
+	reactions      chan int64
+	reactionErr    error
+	edits          chan sentMessage
+	pins           chan int64
+	failText       string
+	nextID         atomic.Int64
 }
 
 func (f *fakeTelegram) GetUpdates(ctx context.Context, offset int64) ([]telegram.Update, error) {
@@ -106,6 +111,37 @@ func (f *fakeTelegram) send(ctx context.Context, chatID int64, text string, repl
 		return []telegram.Message{message}, errors.New("fixture delivery failure")
 	}
 	return []telegram.Message{message}, nil
+}
+
+func (f *fakeTelegram) GetFile(ctx context.Context, fileID string) (telegram.File, error) {
+	select {
+	case f.requestedFiles <- fileID:
+	case <-ctx.Done():
+		return telegram.File{}, ctx.Err()
+	}
+	if f.getFileErr != nil {
+		return telegram.File{}, f.getFileErr
+	}
+	file, ok := f.files[fileID]
+	if !ok {
+		return telegram.File{}, errors.New("fixture file is missing")
+	}
+	return file, nil
+}
+
+func (f *fakeTelegram) DownloadFile(ctx context.Context, filePath string, w io.Writer, limit int64) error {
+	if f.downloadErr != nil {
+		return f.downloadErr
+	}
+	data, ok := f.fileContents[filePath]
+	if !ok {
+		return errors.New("fixture file content is missing")
+	}
+	if int64(len(data)) > limit {
+		return telegram.ErrFileTooLarge
+	}
+	_, err := w.Write(data)
+	return err
 }
 
 func (f *fakeTelegram) GetMe(context.Context) (telegram.BotInfo, error) {
@@ -256,14 +292,14 @@ func newHarnessProjects(t *testing.T, projects []string, initial func(*state.Dat
 	for _, name := range projects {
 		dirs[name] = t.TempDir()
 	}
-	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), chatActions: make(chan chatAction, 100), failText: failText}
+	tg := &fakeTelegram{updates: make(chan []telegram.Update, 10), offsets: make(chan int64, 50), sent: make(chan string, 100), delivered: make(chan sentMessage, 100), answered: make(chan answeredCallback, 100), commands: make(chan commandRegistration, 10), chatActions: make(chan chatAction, 100), failText: failText, files: map[string]telegram.File{}, fileContents: map[string][]byte{}, requestedFiles: make(chan string, 10)}
 	tg.reactions = make(chan int64, 100)
 	tg.edits = make(chan sentMessage, 100)
 	tg.pins = make(chan int64, 100)
 	tg.nextID.Store(1000)
 	r := &fakeRunner{calls: make(chan *runCall, 10), cleanupGate: gate}
 	h := &harness{tg: tg, r: r, path: path, done: make(chan struct{}), dirs: dirs}
-	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: projects[0], Projects: dirs, Lanes: config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}, Routing: config.Routing{Reply: true, Prefix: true}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
+	h.b = &Bridge{Config: config.Config{OwnerID: testOwner, DefaultProject: projects[0], Projects: dirs, StatePath: path, Lanes: config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}, Routing: config.Routing{Reply: true, Prefix: true}}, Store: s, Telegram: tg, Runner: r, Logger: log.New(io.Discard, "", 0)}
 	if configure != nil {
 		configure(h.b)
 	}
@@ -1041,7 +1077,7 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 			}
 			svc := Bridge{Store: &state.Store{Data: *d}, Config: config.Config{Routing: tc.routing, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
 			data := &svc.Store.Data
-			svc.routeInput(telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text)
+			svc.routeInput(telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text, nil)
 			if tc.project == "" {
 				if len(data.Choices) != 1 {
 					t.Fatal("missing destination choice")
@@ -2476,7 +2512,7 @@ func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
 		Store:  store,
 		Logger: log.New(&logs, "", 0),
 	}
-	b.handle(update(1, "/retry"), &b.Store.Data, &scheduler{names: []string{"p"}})
+	b.handle(context.Background(), update(1, "/retry"), &b.Store.Data, &scheduler{names: []string{"p"}})
 	if len(b.Store.Data.FailedReplies) != 1 || b.Store.Data.FailedReplies[0].Text != "saved output" {
 		t.Fatalf("failed replies = %#v", b.Store.Data.FailedReplies)
 	}

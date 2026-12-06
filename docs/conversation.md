@@ -136,10 +136,22 @@ and retained output addressed to the old topic. Send `/resend` to deliver
 retained replies. The bridge saves creation intent before calling Telegram so
 restarting cannot create a duplicate.
 
+## Attachments
+
+A document or photo with an optional caption is downloaded before routing and
+before the task is queued. The largest available photo rendition is used. The
+saved file is private, and the prompt begins with
+`[telegram attachment: /absolute/path]` followed by the caption. Attachment
+messages follow reply, topic, and default routing; a caption is prompt content
+and cannot carry a command or project alias. Files are capped at 10 MB. Voice,
+audio, video, stickers, and other media receive a clear rejection. Unreferenced
+files expire after seven days at startup; queued, active, failed, and pending
+destination choices keep their files.
+
 ## Access
 
 Only messages and callback taps from the configured numeric owner ID in that
 owner's private chat are accepted. Telegram bot chats pass through Telegram;
-consider that when sending project contents or results. Attachments, images,
-voice input, group chats, and approval buttons are not supported; project
-selection and queue controls are available through inline buttons.
+consider that when sending project contents or results. Groups and approval
+buttons are not supported; project selection and queue controls are available
+through inline buttons.

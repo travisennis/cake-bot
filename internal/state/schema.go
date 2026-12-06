@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 )
 
-// CurrentSchemaVersion is the state schema written by this release.
-const CurrentSchemaVersion = 1
+// CurrentSchemaVersion is the state schema written by this release. Version 2
+// added optional attachment references to jobs and destination choices.
+const CurrentSchemaVersion = 2
 
 const backupSuffix = ".bak"
 

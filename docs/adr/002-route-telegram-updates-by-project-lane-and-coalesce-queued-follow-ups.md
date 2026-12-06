@@ -245,7 +245,8 @@ unaffected.
 ## Non-goals
 
 - Mid-turn steering of an active cake process.
-- Media, voice, or document attachments.
+- Outbound media and voice attachments; inbound documents and photos are added
+  by [ADR-005](005-store-inbound-telegram-attachments-beside-bridge-state.md).
 - Group chats or multi-user authorization.
 - Natural-language or LLM-based project routing.
 - Unbounded concurrency or parallel turns within one project.

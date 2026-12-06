@@ -19,8 +19,9 @@ import (
 )
 
 type Runner struct {
-	Binary string
-	Env    []string
+	Binary  string
+	Env     []string
+	AddDirs []string
 }
 
 // Usage is the provider-reported token usage for one cake turn.
@@ -113,6 +114,11 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 		binary = "cake"
 	}
 	args := []string{"--output-format", "stream-json"}
+	for _, dir := range r.AddDirs {
+		if dir != "" {
+			args = append(args, "--add-dir", dir)
+		}
+	}
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)
 	}

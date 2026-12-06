@@ -32,10 +32,10 @@ func TestPersistence(t *testing.T) {
 		ReplyIndex:    []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{
 			"cake": {
-				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello"}},
-				Active:  &Job{UpdateIDs: []int64{41}, SourceMessageIDs: []int64{7}, ChatID: 1, Project: "cake", Prompt: "active"},
+				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello", Attachments: []string{"/state/attachments/pending.txt"}}},
+				Active:  &Job{UpdateIDs: []int64{41}, SourceMessageIDs: []int64{7}, ChatID: 1, Project: "cake", Prompt: "active", Attachments: []string{"/state/attachments/active.txt"}},
 				Failed: &FailedJob{
-					Job:       Job{UpdateIDs: []int64{40}, ChatID: 1, Project: "cake", Prompt: "failed"},
+					Job:       Job{UpdateIDs: []int64{40}, ChatID: 1, Project: "cake", Prompt: "failed", Attachments: []string{"/state/attachments/failed.txt"}},
 					Error:     "boom",
 					FailedAt:  123,
 					SessionID: "old-session",
@@ -432,6 +432,30 @@ func TestOldSchemaIsBackedUpOnceAndMigrates(t *testing.T) {
 	}
 }
 
+func TestVersionOneStateIsBackedUpAndLoadsAttachments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	contents := []byte(`{"schema_version":1,"offset":5,"sessions":{"p":"session"},"default_lane":"p","lanes":{"p":{"pending":[{"chat_id":1,"project":"p","prompt":"queued","attachments":["/state/attachments/report.pdf"]}]}}}`)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Data.SchemaVersion != CurrentSchemaVersion || s.Data.Offset != 5 {
+		t.Fatalf("state = %+v", s.Data)
+	}
+	job := s.Data.Lanes["p"].Pending[0]
+	if job.Prompt != "queued" || len(job.Attachments) != 1 || job.Attachments[0] != "/state/attachments/report.pdf" {
+		t.Fatalf("job = %+v", job)
+	}
+	backup, err := os.ReadFile(path + ".v1.bak")
+	if err != nil || string(backup) != string(contents) {
+		t.Fatalf("backup = %q, %v", backup, err)
+	}
+}
+
 func TestOldSchemaChoicesStartTTLAtMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	const old = `{"choices":{"token":{"update_id":1,"message_id":2,"projects":["p"]}},"sessions":{}}`
@@ -451,7 +475,7 @@ func TestOldSchemaChoicesStartTTLAtMigration(t *testing.T) {
 
 func TestFutureSchemaFailsClosed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	contents := []byte(`{"schema_version":2,"future_field":true}`)
+	contents := []byte(`{"schema_version":3,"future_field":true}`)
 	if err := os.WriteFile(path, contents, 0600); err != nil {
 		t.Fatal(err)
 	}

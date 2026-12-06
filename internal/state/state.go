@@ -13,16 +13,17 @@ import (
 )
 
 type Job struct {
-	ThreadID         int64   `json:"thread_id,omitempty"`
-	UpdateIDs        []int64 `json:"update_ids,omitempty"`
-	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
-	SourceMessageIDs []int64 `json:"source_message_ids,omitempty"`
-	ChatID           int64   `json:"chat_id"`
-	Project          string  `json:"project"`
-	Prompt           string  `json:"prompt"`
-	ReplyToMessageID int64   `json:"reply_to_message_id,omitempty"`
-	Kind             string  `json:"kind,omitempty"`
-	Retry            bool    `json:"retry,omitempty"`
+	ThreadID         int64    `json:"thread_id,omitempty"`
+	UpdateIDs        []int64  `json:"update_ids,omitempty"`
+	UpdateID         int64    `json:"update_id,omitempty"` // legacy single-update field
+	SourceMessageIDs []int64  `json:"source_message_ids,omitempty"`
+	ChatID           int64    `json:"chat_id"`
+	Project          string   `json:"project"`
+	Prompt           string   `json:"prompt"`
+	ReplyToMessageID int64    `json:"reply_to_message_id,omitempty"`
+	Attachments      []string `json:"attachments,omitempty"`
+	Kind             string   `json:"kind,omitempty"`
+	Retry            bool     `json:"retry,omitempty"`
 }
 
 // JobNew is a queued /new command. An empty Kind is an ordinary task.
@@ -102,14 +103,15 @@ const ReplyIndexLimit = 1000
 
 // Choice is an acknowledged update awaiting an explicit destination.
 type Choice struct {
-	UpdateID  int64             `json:"update_id"`
-	MessageID int64             `json:"message_id"`
-	ThreadID  int64             `json:"thread_id,omitempty"`
-	Command   string            `json:"command,omitempty"`
-	Text      string            `json:"text,omitempty"`
-	Projects  []string          `json:"projects"`
-	Snapshots map[string]string `json:"snapshots,omitempty"`
-	CreatedAt int64             `json:"created_at,omitempty"`
+	UpdateID    int64             `json:"update_id"`
+	MessageID   int64             `json:"message_id"`
+	ThreadID    int64             `json:"thread_id,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Attachments []string          `json:"attachments,omitempty"`
+	Projects    []string          `json:"projects"`
+	Snapshots   map[string]string `json:"snapshots,omitempty"`
+	CreatedAt   int64             `json:"created_at,omitempty"`
 }
 
 type BurstReceipt struct {

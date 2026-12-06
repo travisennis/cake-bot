@@ -5,8 +5,9 @@ A personal Telegram front end for the [cake CLI](https://github.com/travisennis/
 The bridge runs one cake process per turn in each project lane, resumes the saved session for follow-ups, and coalesces a queued burst into one turn. Cake keeps its configured model, tools, sandbox, project instructions, and skills; the bridge never overrides model, profile, or reasoning settings.
 
 **Who this is for:** one owner in a private Telegram chat.
-Groups, attachments, images, voice input, and approval buttons are not supported.
-Your computer must be awake and online to work.
+Documents and photos are supported as prompt inputs. Groups, voice/audio/video,
+stickers, and approval buttons are not supported. Your computer must be awake
+and online to work.
 
 > **Before setup:** stop any other polling bridge or webhook for the same bot. Telegram allows one `getUpdates` consumer.
 
@@ -68,6 +69,7 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 | Message | Behavior |
 | --- | --- |
 | Ordinary text | Route to a project lane and queue a task; consecutive queued tasks run as one cake turn |
+| Document or photo | Save the file privately and queue its caption (or an attachment note) as the task |
 | `/project` | Show the current project and, with several projects, inline buttons for switching |
 | `/project cake` | Set the default project; queued work is unchanged |
 | `/switch` | Alias for `/project`; `/switch cake` selects a project |
@@ -87,6 +89,17 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 | `/help` | Show commands |
 
 At startup the bridge registers the main commands in the owner's private-chat menu; `/start` and the aliases still work when typed. Routing is deterministic and never asks a model. An explicit project argument wins, then reply metadata, then a leading alias such as `cake: ...`, then the default project. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topics, and failure handling.
+
+## Attachments
+
+Send one document or photo, with an optional caption, and the bridge downloads
+it before queueing the task. Files are stored beside `state_path` under
+`attachments/` with mode `0600`, and the prompt starts with
+`[telegram attachment: /absolute/path]` followed by the caption. Cake receives
+read-only access to that directory. The limit is 10 MB; voice, audio, video,
+stickers, and other media are rejected with a reply. Unreferenced files older
+than seven days are removed at startup; queued, active, retryable, and pending
+destination choices keep their files.
 
 ## Lanes and routing
 

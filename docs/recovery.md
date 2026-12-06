@@ -5,7 +5,7 @@ advisory lock. A second bridge using the same state file fails immediately. Use
 only one listener per bot token; Telegram polling conflicts if another instance
 is already polling or a webhook is configured.
 
-State files carry `schema_version: 1`. Before migrating an older file, the
+State files carry `schema_version: 2`. Before migrating an older file, the
 bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
 never overwrites an existing backup. A file from a newer schema fails startup
 with an actionable error and is left untouched. Destination pickers expire after
@@ -15,6 +15,12 @@ accepts at most 1,000 replies or 4 MiB serialized; a reply that would exceed
 either cap is refused and logged instead of evicting pending delivery work.
 Pruning runs at load/startup and after delivery; queued jobs, active jobs,
 failed-task recovery state, and pending delivery are never pruned.
+
+Inbound documents and photos live under `attachments/` beside `state_path`,
+with a `0700` directory and `0600` files. Startup removes unreferenced regular
+files older than seven days; it never removes a file referenced by a queued,
+active, failed-task, or destination-picker record, and it never follows a
+symlink.
 
 Incoming update offsets and queued tasks are persisted together before polling
 acknowledges them. The active task is persisted before launch, and its session

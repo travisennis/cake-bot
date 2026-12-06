@@ -42,6 +42,18 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
+func TestRunPassesAttachmentReadDirectory(t *testing.T) {
+	r := fake(t, `test "$#" = 5 || exit 10
+ test "$1 $2 $3 $4 $5" = '--output-format stream-json --add-dir /state/attachments -' || exit 11
+ printf '%s\n' '{"type":"task_complete","session_id":"current","subtype":"success","result":"done"}'
+`)
+	r.AddDirs = []string{"/state/attachments"}
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, nil, nil)
+	if got.Err != nil || got.Text != "done" {
+		t.Fatalf("result = %+v", got)
+	}
+}
+
 func TestRunReportsFunctionCallNamesWithoutArguments(t *testing.T) {
 	r := fake(t, `printf '%s\n' \
  '{"type":"task_start","session_id":"tools"}' \

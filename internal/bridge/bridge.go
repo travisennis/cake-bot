@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	mathrand "math/rand/v2"
 	"sort"
@@ -29,6 +30,8 @@ type Telegram interface {
 	React(context.Context, int64, int64) error
 	Pin(context.Context, int64, int64) error
 	GetUpdates(context.Context, int64) ([]telegram.Update, error)
+	GetFile(context.Context, string) (telegram.File, error)
+	DownloadFile(context.Context, string, io.Writer, int64) error
 	AnswerCallbackQuery(context.Context, string, string) error
 	SetMyCommands(context.Context, int64, []telegram.BotCommand) error
 	SendChatAction(context.Context, int64, int64, string) error
@@ -63,8 +66,10 @@ type Bridge struct {
 	Logger    *log.Logger
 	topicBot  string
 
-	typingInterval time.Duration
-	topicRetry     func(int) time.Duration
+	typingInterval    time.Duration
+	topicRetry        func(int) time.Duration
+	attachmentTTL     time.Duration
+	maxAttachmentSize int64
 }
 type batch struct {
 	updates []telegram.Update
@@ -165,6 +170,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		return err
 	}
 	d.Prune(time.Now())
+	b.cleanupAttachments(d)
 	if err := b.setupTopics(ctx, d, names); err != nil {
 		return err
 	}
@@ -291,7 +297,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 					if edited {
 						b.handleEdited(u, d, s)
 					} else {
-						b.handle(u, d, s)
+						b.handle(workCtx, u, d, s)
 					}
 				}
 				d.Offset = u.UpdateID + 1
@@ -670,6 +676,7 @@ func mergeJobs(jobs []state.Job) state.Job {
 	parts := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		merged.UpdateIDs = append(merged.UpdateIDs, job.UpdateIDs...)
+		merged.Attachments = append(merged.Attachments, job.Attachments...)
 		sources := job.SourceMessageIDs
 		if len(sources) == 0 && job.ReplyToMessageID != 0 {
 			sources = []int64{job.ReplyToMessageID}
@@ -1224,15 +1231,30 @@ func (b *Bridge) compactionNotice(sessionID string, res compact.Result) string {
 	return fmt.Sprintf("Context compacted: ~%d → ~%d estimated tokens.", doc.BeforeTokens, doc.AfterTokens)
 }
 
-func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
+func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler) {
 	m := u.Message
 	text := strings.TrimSpace(m.Text)
 	fields := strings.Fields(text)
 	reply := func(text string) { b.respond(m, text, "", nil) }
 	if len(fields) == 0 {
-		if m.TopicCreated == nil {
-			reply("Send a text message; attachments and voice messages are not supported yet.")
+		if m.TopicCreated != nil {
+			return
 		}
+		fileID, size, photo, unsupported := attachmentFile(m)
+		if fileID != "" {
+			file, err := b.saveAttachment(ctx, fileID, size, photo)
+			if err != nil {
+				reply(attachmentErrorMessage(err))
+				return
+			}
+			b.routeInput(u, d, s, "", "", attachmentPrompt(file, m.Caption), []string{file})
+			return
+		}
+		if unsupported {
+			reply("Voice, audio, video, stickers, and other media are not supported. Send a document or a photo, or type a task.")
+			return
+		}
+		reply("Send a text message, a document, or a photo.")
 		return
 	}
 	command := strings.SplitN(fields[0], "@", 2)[0]
@@ -1261,14 +1283,14 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			reply("Usage: " + command + " [name]")
 			return
 		}
-		b.routeInput(u, d, s, "/switch", fields[1], "")
+		b.routeInput(u, d, s, "/switch", fields[1], "", nil)
 	case "/to":
 		if len(fields) < 3 {
 			reply("Usage: /to <project> <task>")
 			return
 		}
 		task := oneOffPrompt(text, fields)
-		b.routeInput(u, d, s, "", fields[1], task)
+		b.routeInput(u, d, s, "", fields[1], task, nil)
 	case "/new", "/resume", "/continue", "/stop", "/cancel":
 		if len(fields) > 2 {
 			reply("Usage: " + command + " [project]")
@@ -1298,7 +1320,7 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			}
 			return
 		}
-		b.routeInput(u, d, s, command, fieldArg(fields), "")
+		b.routeInput(u, d, s, command, fieldArg(fields), "", nil)
 	case "/status", "/queue":
 		b.showStatus(m, d, s, topic)
 	case "/resend", "/retry":
@@ -1325,16 +1347,16 @@ func (b *Bridge) handle(u telegram.Update, d *state.Data, s *scheduler) {
 			reply("Unknown command. Use /help.")
 			return
 		}
-		b.routeInput(u, d, s, "", "", text)
+		b.routeInput(u, d, s, "", "", text, nil)
 	}
 }
 
-func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string) {
+func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string, attachments []string) {
 	replyProject := func(text, project string) { b.respondToProject(m, text, project, nil) }
 	lane := d.Lanes[target]
 	switch command {
 	case "":
-		b.enqueueTask(d, s, m, updateID, target, prompt, "Task queued.", b.targetThread(target))
+		b.enqueueTask(d, s, m, updateID, target, prompt, attachments, "Task queued.", b.targetThread(target))
 	case "/switch":
 		d.DefaultLane = target
 		b.respond(m, "Default project set to "+b.Config.Projects[target]+". Queued work is unchanged.", "", nil)
@@ -1387,7 +1409,7 @@ func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, 
 	}
 }
 
-func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt, ack string, threadID int64) bool {
+func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt string, attachments []string, ack string, threadID int64) bool {
 	lane := d.Lanes[project]
 	if lane == nil {
 		b.respond(m, "The selected project is unavailable. Use /project to select a configured project.", "", nil)
@@ -1411,6 +1433,7 @@ func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, u
 		ChatID:           m.Chat.ID,
 		Project:          project,
 		Prompt:           prompt,
+		Attachments:      attachments,
 		ThreadID:         threadID,
 		ReplyToMessageID: sourceReply(m, threadID),
 	}
@@ -1432,7 +1455,7 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
-		reply("Send a text message; attachments and voice messages are not supported yet.")
+		reply("Edited attachments are not supported. Send the file as a new message.")
 		return
 	}
 	fields := strings.Fields(text)
@@ -1485,7 +1508,7 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 			replyProject("Keep the original project and include the revised task.", name)
 			return
 		}
-		b.enqueueTask(d, s, m, u.UpdateID, name, prompt, "Edited message queued.", lane.Active.ThreadID)
+		b.enqueueTask(d, s, m, u.UpdateID, name, prompt, nil, "Edited message queued.", lane.Active.ThreadID)
 		return
 	}
 	reply("That message is no longer queued. Send it as a new message if needed.")

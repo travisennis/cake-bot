@@ -104,9 +104,9 @@ func TestInspectRejectsInvalidState(t *testing.T) {
 		content string
 		want    string
 	}{
-		{name: "future schema", content: `{"schema_version":2}`, want: "newer than supported"},
+		{name: "future schema", content: `{"schema_version":3}`, want: "newer than supported"},
 		{name: "negative schema", content: `{"schema_version":-1}`, want: "invalid"},
-		{name: "unknown field", content: `{"schema_version":1,"unknown":true}`, want: "unknown field"},
+		{name: "unknown field", content: `{"schema_version":2,"unknown":true}`, want: "unknown field"},
 		{name: "null", content: `null`, want: "JSON object"},
 		{name: "malformed", content: `{`, want: "parse state schema version"},
 	}
@@ -135,7 +135,7 @@ func TestInspectMissingAndSymlink(t *testing.T) {
 	}
 
 	target := filepath.Join(dir, "target.json")
-	if err := os.WriteFile(target, []byte(`{"schema_version":1}`), 0600); err != nil {
+	if err := os.WriteFile(target, []byte(`{"schema_version":2}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "link.json")

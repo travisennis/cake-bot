@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -23,14 +24,54 @@ type Chat struct {
 	Type string `json:"type"`
 }
 type Message struct {
-	TopicCreated    *struct{} `json:"forum_topic_created,omitempty"`
-	MessageID       int64     `json:"message_id"`
-	From            *User     `json:"from"`
-	Chat            Chat      `json:"chat"`
-	Text            string    `json:"text"`
-	ReplyToMessage  *Message  `json:"reply_to_message,omitempty"`
-	MessageThreadID int64     `json:"message_thread_id,omitempty"`
-	IsTopicMessage  bool      `json:"is_topic_message,omitempty"`
+	TopicCreated    *struct{}   `json:"forum_topic_created,omitempty"`
+	MessageID       int64       `json:"message_id"`
+	From            *User       `json:"from"`
+	Chat            Chat        `json:"chat"`
+	Text            string      `json:"text"`
+	Caption         string      `json:"caption,omitempty"`
+	Document        *Document   `json:"document,omitempty"`
+	Photo           []PhotoSize `json:"photo,omitempty"`
+	Audio           *Media      `json:"audio,omitempty"`
+	Voice           *Media      `json:"voice,omitempty"`
+	Video           *Media      `json:"video,omitempty"`
+	VideoNote       *Media      `json:"video_note,omitempty"`
+	Sticker         *Media      `json:"sticker,omitempty"`
+	Animation       *Media      `json:"animation,omitempty"`
+	ReplyToMessage  *Message    `json:"reply_to_message,omitempty"`
+	MessageThreadID int64       `json:"message_thread_id,omitempty"`
+	IsTopicMessage  bool        `json:"is_topic_message,omitempty"`
+}
+
+// Document is one Telegram document attachment.
+type Document struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	FileSize int64  `json:"file_size,omitempty"`
+}
+
+// PhotoSize is one rendition in a Telegram photo attachment.
+type PhotoSize struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id,omitempty"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Media is the shared subset used to recognize unsupported attachment types.
+type Media struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size,omitempty"`
+}
+
+// File is a getFile response. FilePath is remote and must not be logged with
+// the bot token.
+type File struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size,omitempty"`
+	FilePath string `json:"file_path"`
 }
 type CallbackQuery struct {
 	ID      string   `json:"id"`
@@ -263,6 +304,71 @@ func (c *Client) GetMe(ctx context.Context) (BotInfo, error) {
 		return BotInfo{}, errors.New("invalid Telegram getMe response")
 	}
 	return info, nil
+}
+
+// ErrFileTooLarge reports a download that exceeds the caller's byte limit.
+var ErrFileTooLarge = errors.New("Telegram file exceeds the size limit")
+
+// GetFile resolves a Telegram file id to its remote path and size.
+func (c *Client) GetFile(ctx context.Context, fileID string) (File, error) {
+	if fileID == "" {
+		return File{}, errors.New("empty Telegram file id")
+	}
+	result, err := c.call(ctx, "getFile", map[string]any{"file_id": fileID})
+	if err != nil {
+		return File{}, err
+	}
+	var file File
+	if err := json.Unmarshal(result, &file); err != nil || file.FilePath == "" {
+		return File{}, errors.New("invalid Telegram getFile response")
+	}
+	return file, nil
+}
+
+// DownloadFile streams one Telegram file into w without exceeding limit. The
+// token-bearing download URL is never returned in an error or written to a log.
+func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer, limit int64) error {
+	if filePath == "" || w == nil {
+		return errors.New("invalid Telegram file download")
+	}
+	if limit <= 0 {
+		limit = 10 << 20
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return errors.New("invalid Telegram base URL")
+	}
+	remote := url.URL{
+		Scheme: base.Scheme,
+		Host:   base.Host,
+		Path:   strings.TrimSuffix(base.Path, "/") + "/file/bot" + c.token + "/" + strings.TrimPrefix(filePath, "/"),
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote.String(), nil)
+	if err != nil {
+		return errors.New("create Telegram file request")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("Telegram file download failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Telegram file download failed (%d)", resp.StatusCode)
+	}
+	if resp.ContentLength > limit {
+		return ErrFileTooLarge
+	}
+	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return errors.New("Telegram file download failed")
+	}
+	if n > limit {
+		return ErrFileTooLarge
+	}
+	return nil
 }
 
 // SetMyCommands replaces the command menu visible in one private chat. The

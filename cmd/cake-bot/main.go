@@ -235,7 +235,7 @@ func runBridge() error {
 	}
 	defer store.Close()
 	baseEnv := envfile.Merge(os.Environ(), envEntries)
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv}, Compactor: compact.Client{}, Env: baseEnv, EnvPath: envPath}
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv, AddDirs: []string{bridge.AttachmentsDir(cfg.StatePath)}}, Compactor: compact.Client{}, Env: baseEnv, EnvPath: envPath}
 	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
 }
