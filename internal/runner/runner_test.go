@@ -27,7 +27,7 @@ func TestRun(t *testing.T) {
  test -z "$TELEGRAM_BOT_TOKEN" || exit 12
  test "$CAKE_INTERACTION_CHANNEL" = telegram || exit 14
  test "$(cat)" = 'hello' || exit 13
- printf '%s\n' '{"type":"task_start","session_id":"current"}' '{"type":"reasoning","text":"secret"}' '{"type":"tool_result","result":"tool secret"}' '{"type":"message","role":"user","content":"ignore user"}' '{"type":"message","role":"assistant","content":"step one"}' '{"type":"message","role":"assistant","content":"   "}' '{"type":"message","role":"assistant","content":"final answer"}' '{"type":"task_complete","session_id":"current","subtype":"success","is_error":false,"result":"final answer"}'
+ printf '%s\n' '{"type":"task_start","session_id":"current"}' '{"type":"reasoning","text":"secret"}' '{"type":"tool_result","result":"tool secret"}' '{"type":"message_delta","task_id":"current","delta":"partial","id":"msg-partial","timestamp":"2026-12-06T00:00:00Z"}' '{"type":"message_aborted","task_id":"current","id":"msg-partial","timestamp":"2026-12-06T00:00:01Z"}' '{"type":"message","role":"user","content":"ignore user"}' '{"type":"message","role":"assistant","content":"step one"}' '{"type":"message","role":"assistant","content":"   "}' '{"type":"message","role":"assistant","content":"final answer"}' '{"type":"task_complete","session_id":"current","subtype":"success","is_error":false,"result":"final answer"}'
 `)
 	var session string
 	var messages []string
