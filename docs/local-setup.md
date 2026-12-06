@@ -195,9 +195,8 @@ token file out of project directories and do not ask cake to read it.
 - Setup cannot find the owner: send `/start` in the private chat, or pass
   `-owner-id`; multiple senders require choosing your own ID.
 - The bridge does not answer `/status`: check `cake-bot service status`, then
-  the service log at `service.log` on macOS or `journalctl --user -u cake-bot`
-  on Linux. On macOS, `pmset -g assertions | grep caffeinate` confirms the
-  sleep assertion.
+  run `cake-bot logs` (or `cake-bot logs -f`) for the service log. On macOS,
+  `pmset -g assertions | grep caffeinate` confirms the sleep assertion.
 - Configuration moved: rerun `cake-bot service install` so the generated
   service file points at the new paths.
 - A token file or environment file with loose permissions is rejected at

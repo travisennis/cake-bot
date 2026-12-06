@@ -23,6 +23,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/doctor"
 	"github.com/travisennis/cake-bot/internal/envfile"
+	"github.com/travisennis/cake-bot/internal/logs"
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/setup"
 	"github.com/travisennis/cake-bot/internal/state"
@@ -49,6 +50,8 @@ func run() error {
 			return runMigrate(os.Args[2:])
 		case "service":
 			return runService(os.Args[2:])
+		case "logs":
+			return runLogs(os.Args[2:])
 		case "doctor":
 			return runDoctor(os.Args[2:])
 		case "version":
@@ -338,6 +341,7 @@ func printUsage(w io.Writer) {
   cake-bot setup [flags]    configure the bridge and install its service
   cake-bot migrate [flags]  upgrade an existing cake-telegram installation
   cake-bot service <install|uninstall|restart|status>
+  cake-bot logs [flags]     tail the installed service log
   cake-bot doctor [flags]   validate an installed bridge (offline by default)
   cake-bot version          print the build version
 
@@ -537,6 +541,37 @@ func runService(args []string) error {
 		}
 		return err
 	}
+}
+
+func runLogs(args []string) error {
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	lines := fs.Int("n", 100, "number of recent log lines")
+	var follow bool
+	fs.BoolVar(&follow, "follow", false, "stream new lines until interrupted")
+	fs.BoolVar(&follow, "f", false, "alias for -follow")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected arguments; use cake-bot logs -help")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return logs.Run(ctx, logs.Options{
+		Paths:  paths,
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		Lines:  *lines,
+		Follow: follow,
+	}, logs.ExecRunner{})
 }
 
 type projectFlags []setup.Project

@@ -18,6 +18,8 @@ cake-bot service status
 cake-bot service restart
 cake-bot service install
 cake-bot service uninstall
+cake-bot logs
+cake-bot logs -f
 ```
 
 `service install` repairs or reinstalls the service after moving the binary or
@@ -53,9 +55,11 @@ the Mac wakes. Confirm the assertion with:
 pmset -g assertions | grep caffeinate
 ```
 
-On macOS the service log is `service.log` in the cake-bot configuration
-directory. On Linux use `journalctl --user -u cake-bot -f`; to keep the user
-service running after logout, enable lingering with:
+`cake-bot logs` prints the last 100 lines; pass `-n` for a different count
+and `-follow` or `-f` to stream new lines until interrupted. On macOS it tails
+the launchd `service.log` in the cake-bot configuration directory. On Linux it
+tails that file when it exists and otherwise reads the systemd user journal;
+to keep the user service running after logout, enable lingering with:
 
 ```sh
 loginctl enable-linger "$USER"

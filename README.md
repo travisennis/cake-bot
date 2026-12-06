@@ -43,6 +43,7 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
 | `cake-bot setup` | Configure or repair the installation and service |
 | `cake-bot doctor` | Validate an installed bridge without a model call |
 | `cake-bot service <action>` | `install`, `uninstall`, `restart`, or `status` |
+| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print the build version |
 
@@ -126,6 +127,8 @@ cake-bot service status
 cake-bot service restart
 cake-bot service install
 cake-bot service uninstall
+cake-bot logs
+cake-bot logs -f
 ```
 
 On macOS the service runs through `caffeinate -s`, which prevents idle system sleep on AC power; on battery or with the lid closed the Mac can still sleep. Provider keys go in the private `env` file, not a shell profile. See [docs/service.md](docs/service.md).
