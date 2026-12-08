@@ -185,6 +185,79 @@ func TestMigrateLanesFailsClosedForRemovedProjects(t *testing.T) {
 	}
 }
 
+func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
+	d := Data{
+		ProjectPaths: map[string]string{"cake": "/saved/cake", "notes": "/saved/notes"},
+		Lanes:        map[string]*Lane{"cake": {}, "notes": {}},
+		Sessions:     map[string]string{"cake": "cake-session", "notes": "notes-session"},
+		Topics:       map[string]int64{"cake": 101, "notes": 102},
+		ReplyIndex:   []ReplyEntry{{MessageID: 1, Project: "cake"}, {MessageID: 2, Project: "notes"}, {MessageID: 3, Project: "cake"}},
+		Choices: map[string]Choice{
+			"both":       {Projects: []string{"cake", "notes"}, Snapshots: map[string]string{"cake": "a", "notes": "b"}},
+			"only-cake":  {Projects: []string{"cake"}},
+			"only-notes": {Projects: []string{"notes"}, Snapshots: map[string]string{"notes": "b"}},
+		},
+	}
+	if err := d.RemoveProject("cake"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.ProjectPaths["cake"]; ok {
+		t.Fatal("project path was kept")
+	}
+	if _, ok := d.Lanes["cake"]; ok {
+		t.Fatal("lane was kept")
+	}
+	if _, ok := d.Sessions["cake"]; ok {
+		t.Fatal("session was kept")
+	}
+	if _, ok := d.Topics["cake"]; ok {
+		t.Fatal("topic binding was kept")
+	}
+	if len(d.ReplyIndex) != 1 || d.ReplyIndex[0].MessageID != 2 || d.ReplyIndex[0].Project != "notes" {
+		t.Fatalf("reply index = %#v", d.ReplyIndex)
+	}
+	if choice := d.Choices["both"]; !reflect.DeepEqual(choice.Projects, []string{"notes"}) || choice.Snapshots["cake"] != "" || choice.Snapshots["notes"] != "b" {
+		t.Fatalf("both choice = %#v", choice)
+	}
+	if _, ok := d.Choices["only-cake"]; ok {
+		t.Fatal("choice with no remaining projects was kept")
+	}
+	if choice, ok := d.Choices["only-notes"]; !ok || !reflect.DeepEqual(choice.Projects, []string{"notes"}) {
+		t.Fatalf("unrelated choice changed: %#v", choice)
+	}
+	if d.ProjectPaths["notes"] != "/saved/notes" || d.Lanes["notes"] == nil || d.Sessions["notes"] != "notes-session" || d.Topics["notes"] != 102 {
+		t.Fatal("unrelated project state changed")
+	}
+}
+
+func TestRemoveProjectRefusesUnfinishedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lane *Lane
+		want string
+	}{
+		{"active", &Lane{Active: &Job{}}, "active task"},
+		{"compacting", &Lane{Compacting: true}, "running compaction"},
+		{"pending", &Lane{Pending: []Job{{}, {}}}, "2 queued message(s)"},
+		{"failed", &Lane{Failed: &FailedJob{}}, "failed task"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Data{
+				ProjectPaths: map[string]string{"gone": "/saved/gone"},
+				Lanes:        map[string]*Lane{"gone": tc.lane},
+				Sessions:     map[string]string{"gone": "session"},
+			}
+			err := d.RemoveProject("gone")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("RemoveProject error = %v, want %q", err, tc.want)
+			}
+			if d.ProjectPaths["gone"] != "/saved/gone" || d.Lanes["gone"] != tc.lane || d.Sessions["gone"] != "session" {
+				t.Fatal("state changed despite refusal")
+			}
+		})
+	}
+}
+
 func TestMigrateLanesIsIdempotentAndCreatesNewLanes(t *testing.T) {
 	d := Data{Queue: []Job{{UpdateID: 1, Project: "a", Prompt: "one"}}, Project: "a"}
 	if err := MigrateLanes(&d, []string{"a", "b"}, "a"); err != nil {

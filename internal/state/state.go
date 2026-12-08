@@ -437,6 +437,55 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 	return nil
 }
 
+// RemoveProject deletes every saved record for one project: its path, lane,
+// session, topic binding, reply routing, and destination-picker candidates. It
+// refuses while the lane still has work that a restart would otherwise resume
+// or retain.
+func (d *Data) RemoveProject(name string) error {
+	if lane := d.Lanes[name]; lane != nil {
+		switch {
+		case lane.Active != nil:
+			return errors.New("an active task")
+		case lane.Compacting:
+			return errors.New("a running compaction")
+		case len(lane.Pending) > 0:
+			return fmt.Errorf("%d queued message(s)", len(lane.Pending))
+		case lane.Failed != nil:
+			return errors.New("a failed task awaiting retry or discard")
+		}
+	}
+	delete(d.ProjectPaths, name)
+	delete(d.Lanes, name)
+	delete(d.Sessions, name)
+	delete(d.Topics, name)
+	kept := make([]ReplyEntry, 0, len(d.ReplyIndex))
+	for _, entry := range d.ReplyIndex {
+		if entry.Project != name {
+			kept = append(kept, entry)
+		}
+	}
+	d.ReplyIndex = kept
+	for token, choice := range d.Choices {
+		if len(choice.Projects) == 0 {
+			continue
+		}
+		projects := choice.Projects[:0]
+		for _, project := range choice.Projects {
+			if project != name {
+				projects = append(projects, project)
+			}
+		}
+		if len(projects) == 0 {
+			delete(d.Choices, token)
+			continue
+		}
+		choice.Projects = projects
+		delete(choice.Snapshots, name)
+		d.Choices[token] = choice
+	}
+	return nil
+}
+
 func normalizeJob(j Job) Job {
 	if len(j.UpdateIDs) == 0 && j.UpdateID != 0 {
 		j.UpdateIDs = []int64{j.UpdateID}

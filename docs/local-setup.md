@@ -68,6 +68,21 @@ interactive prompts. Existing setups are repaired in place; `-force` rewrites
 the configuration. `-keep-old-binary` retains a `cake-telegram` executable
 during migration.
 
+## Remove or move a project
+
+Remove the alias from `projects` in `config.json` and restart the service
+(`cake-bot service restart`). On the next start the bridge retires that
+project's saved path, lane, session, and topic binding; any Telegram topic is
+left for you to delete. Retirement is refused while the lane has an active
+task, a running compaction, queued messages, or a failed task waiting for retry
+or discard. Restore the alias, start the bridge, and send `/stop <alias>` in
+Telegram to clear the lane before removing it again.
+
+Changing a configured alias's path in place is refused because the saved
+conversation may belong to the old directory. To move a project, remove its
+alias, restart once so the bridge retires the old state, then add the alias
+with the new path and restart again. The project starts a fresh conversation.
+
 ## Add provider keys
 
 launchd and systemd do not read your shell startup files. Setup creates a

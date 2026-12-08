@@ -2496,6 +2496,76 @@ func TestCoalesceDisabledRunsEachMessageSeparately(t *testing.T) {
 	}
 }
 
+func TestStartupRetiresRemovedIdleProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"book-agent"}, func(d *state.Data) {
+		d.ProjectPaths = map[string]string{"cake": "/saved/cake"}
+		d.DefaultLane = "cake"
+		d.Lanes = map[string]*state.Lane{"cake": {}}
+		d.Sessions = map[string]string{"cake": "cake-session"}
+		d.Topics = map[string]int64{"cake": 101}
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 7, Project: "cake"}, {MessageID: 8, Project: "book-agent"}}
+		d.Choices = map[string]state.Choice{"token": {Projects: []string{"cake", "book-agent"}, Snapshots: map[string]string{"cake": "old"}, CreatedAt: time.Now().Unix()}}
+	}, "", nil, nil)
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	d := &h.b.Store.Data
+	if _, ok := d.ProjectPaths["cake"]; ok {
+		t.Fatal("removed project path was kept")
+	}
+	if _, ok := d.Lanes["cake"]; ok {
+		t.Fatal("removed project lane was kept")
+	}
+	if _, ok := d.Sessions["cake"]; ok {
+		t.Fatal("removed project session was kept")
+	}
+	if _, ok := d.Topics["cake"]; ok {
+		t.Fatal("removed project topic was kept")
+	}
+	if d.DefaultLane != "book-agent" {
+		t.Fatalf("default lane = %q, want book-agent", d.DefaultLane)
+	}
+	if d.ProjectPaths["book-agent"] != h.dirs["book-agent"] {
+		t.Fatalf("book-agent path = %q, want %q", d.ProjectPaths["book-agent"], h.dirs["book-agent"])
+	}
+	if d.Lanes["book-agent"] == nil {
+		t.Fatal("configured project lane was not created")
+	}
+	if len(d.ReplyIndex) != 1 || d.ReplyIndex[0].Project != "book-agent" {
+		t.Fatalf("reply index = %#v", d.ReplyIndex)
+	}
+	choice := d.Choices["token"]
+	if len(choice.Projects) != 1 || choice.Projects[0] != "book-agent" || choice.Snapshots["cake"] != "" {
+		t.Fatalf("choice = %#v", choice)
+	}
+}
+
+func TestStartupRefusesToRetireProjectWithUnfinishedWork(t *testing.T) {
+	h := newHarnessProjects(t, []string{"book-agent"}, func(d *state.Data) {
+		d.ProjectPaths = map[string]string{"cake": "/saved/cake"}
+		d.Lanes = map[string]*state.Lane{"cake": {Pending: []state.Job{{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "cake", Prompt: "waiting"}}}}
+		d.Sessions = map[string]string{"cake": "cake-session"}
+	}, "", nil, nil)
+	waitClosed(t, h.done)
+	if h.err == nil || !strings.Contains(h.err.Error(), "still has 1 queued message(s)") {
+		t.Fatalf("startup error = %v", h.err)
+	}
+	if h.b.Store.Data.ProjectPaths["cake"] != "/saved/cake" {
+		t.Fatal("saved project state changed despite startup refusal")
+	}
+}
+
+func TestStartupRefusesMovedProjectPath(t *testing.T) {
+	h := newHarnessProjects(t, []string{"p"}, nil, "", nil, func(b *Bridge) {
+		b.Store.Data.ProjectPaths = map[string]string{"p": "/old/path"}
+	})
+	waitClosed(t, h.done)
+	if h.err == nil || !strings.Contains(h.err.Error(), "moved from /old/path") {
+		t.Fatalf("startup error = %v", h.err)
+	}
+}
+
 func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
 	var logs strings.Builder
 	store := &state.Store{Data: state.Data{

@@ -154,16 +154,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 		return errors.New("state belongs to a different Telegram owner; use a separate state_path")
 	}
 	d.OwnerID = b.Config.OwnerID
-	if d.ProjectPaths == nil {
-		d.ProjectPaths = map[string]string{}
-	}
-	for name, old := range d.ProjectPaths {
-		if path, ok := b.Config.Projects[name]; !ok || path != old {
-			return fmt.Errorf("saved project %q has moved or been removed; restore its path or use a separate state_path", name)
-		}
-	}
-	for name, path := range b.Config.Projects {
-		d.ProjectPaths[name] = path
+	if err := b.reconcileProjects(d); err != nil {
+		return err
 	}
 	names := projectNames(b.Config.Projects)
 	if err := state.MigrateLanes(d, names, b.Config.DefaultProject); err != nil {
@@ -964,6 +956,58 @@ func (b *Bridge) replyChat(chat int64) int64 {
 		return b.Config.OwnerID
 	}
 	return chat
+}
+
+// reconcileProjects retires state for projects that are no longer configured
+// and records the resolved path of every configured project. A project with
+// unfinished work is never retired implicitly; its lane must be cleared first.
+// A configured project whose path changed is rejected because its saved
+// conversation may belong to the old directory.
+func (b *Bridge) reconcileProjects(d *state.Data) error {
+	saved := make(map[string]bool, len(d.ProjectPaths)+len(d.Lanes))
+	for name := range d.ProjectPaths {
+		saved[name] = true
+	}
+	for name := range d.Lanes {
+		saved[name] = true
+	}
+	for name := range d.Sessions {
+		saved[name] = true
+	}
+	for name := range d.Topics {
+		saved[name] = true
+	}
+	names := make([]string, 0, len(saved))
+	for name := range saved {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path, configured := b.Config.Projects[name]
+		if configured {
+			if old, ok := d.ProjectPaths[name]; ok && old != path {
+				return fmt.Errorf("saved project %q moved from %s to %s; restore the saved path, or remove the alias and restart once before adding the new path", name, old, path)
+			}
+			continue
+		}
+		if err := d.RemoveProject(name); err != nil {
+			return fmt.Errorf("saved project %q is no longer configured but still has %w; restore it in the configuration and use /stop %s in Telegram before removing it", name, err, name)
+		}
+		b.Logger.Printf("Retired saved state for project %q because it is no longer configured", name)
+	}
+	if d.DefaultLane != "" {
+		if _, ok := b.Config.Projects[d.DefaultLane]; !ok {
+			b.Logger.Printf("Default project %q is no longer configured; using %s", d.DefaultLane, b.Config.DefaultProject)
+			d.DefaultLane = b.Config.DefaultProject
+		}
+	}
+	if d.ProjectPaths == nil {
+		d.ProjectPaths = make(map[string]string, len(b.Config.Projects))
+	}
+	for name, path := range b.Config.Projects {
+		d.ProjectPaths[name] = path
+	}
+	return nil
 }
 
 func projectNames(projects map[string]string) []string {

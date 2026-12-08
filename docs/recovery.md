@@ -16,6 +16,12 @@ either cap is refused and logged instead of evicting pending delivery work.
 Pruning runs at load/startup and after delivery; queued jobs, active jobs,
 failed-task recovery state, and pending delivery are never pruned.
 
+Removing a configured project retires its saved path, lane, session, topic
+binding, and reply routing on the next start, but only when the lane has no
+active, queued, compacting, or retained failed work. A project whose configured
+path changes is rejected instead of silently resuming the old conversation in
+the new directory.
+
 Inbound documents and photos live under `attachments/` beside `state_path`,
 with a `0700` directory and `0600` files. Startup removes unreferenced regular
 files older than seven days; it never removes a file referenced by a queued,
