@@ -63,6 +63,8 @@ func run() error {
 			return runMigrate(os.Args[2:])
 		case "service":
 			return runService(os.Args[2:])
+		case "project":
+			return runProject(os.Args[2:])
 		case "logs":
 			return runLogs(os.Args[2:])
 		case "doctor":
@@ -355,7 +357,8 @@ func printUsage(w io.Writer) {
   cake-bot [flags]          run the bridge
   cake-bot setup [flags]    configure the bridge and install its service
   cake-bot migrate [flags]  upgrade an existing cake-telegram installation
-  cake-bot service <install|uninstall|restart|status>
+  cake-bot service <install|uninstall|start|stop|restart|status>
+  cake-bot project <add|remove|list> [flags]
   cake-bot logs [flags]     tail the installed service log
   cake-bot doctor [flags]   validate an installed bridge (offline by default)
   cake-bot version          print the build version
@@ -363,7 +366,7 @@ func printUsage(w io.Writer) {
 Run "cake-bot -help" for bridge flags, or "cake-bot setup -help" for setup flags.`)
 }
 
-var commandNames = []string{"doctor", "help", "logs", "migrate", "service", "setup", "version"}
+var commandNames = []string{"doctor", "help", "logs", "migrate", "project", "service", "setup", "version"}
 
 func unknownCommand(name string, args []string) error {
 	var b strings.Builder
@@ -618,16 +621,16 @@ func runDoctor(args []string) error {
 
 func runService(args []string) error {
 	if len(args) == 0 {
-		return usageError("service requires install, uninstall, restart, or status")
+		return usageError("service requires install, uninstall, start, stop, restart, or status")
 	}
 	action := args[0]
 	switch action {
-	case "install", "uninstall", "restart", "status":
+	case "install", "uninstall", "start", "stop", "restart", "status":
 	default:
-		if suggestion := suggest(action, []string{"install", "restart", "status", "uninstall"}); suggestion != "" {
-			return usageError(fmt.Sprintf("unknown service action %q; did you mean %q? use install, uninstall, restart, or status", action, suggestion))
+		if suggestion := suggest(action, []string{"install", "restart", "start", "status", "stop", "uninstall"}); suggestion != "" {
+			return usageError(fmt.Sprintf("unknown service action %q; did you mean %q? use install, uninstall, start, stop, restart, or status", action, suggestion))
 		}
-		return usageError(fmt.Sprintf("unknown service action %q; use install, uninstall, restart, or status", action))
+		return usageError(fmt.Sprintf("unknown service action %q; use install, uninstall, start, stop, restart, or status", action))
 	}
 	paths, err := setup.DefaultPaths()
 	if err != nil {
@@ -664,6 +667,10 @@ func runService(args []string) error {
 		return service.Install(binary, paths.ConfigPath, paths.TokenPath)
 	case "uninstall":
 		return service.Uninstall()
+	case "start":
+		return service.Start()
+	case "stop":
+		return service.Stop()
 	case "restart":
 		return service.Restart()
 	default:
@@ -675,6 +682,130 @@ func runService(args []string) error {
 			}
 		}
 		return err
+	}
+}
+
+func reorderFlags(fs *flag.FlagSet, args []string) []string {
+	flags := make([]string, 0, len(args))
+	positionals := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			name := strings.TrimLeft(arg, "-")
+			if equal := strings.IndexByte(name, '='); equal >= 0 {
+				name = name[:equal]
+			}
+			flags = append(flags, arg)
+			f := fs.Lookup(name)
+			if f != nil && !isBoolFlag(f) && !strings.Contains(arg, "=") && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	return append(flags, positionals...)
+}
+
+func isBoolFlag(f *flag.Flag) bool {
+	value, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && value.IsBoolFlag()
+}
+
+func runProject(args []string) error {
+	if len(args) == 0 {
+		return usageError("project requires add, remove, or list")
+	}
+	action := args[0]
+	switch action {
+	case "add", "remove", "list":
+	default:
+		if suggestion := suggest(action, []string{"add", "list", "remove"}); suggestion != "" {
+			return usageError(fmt.Sprintf("unknown project action %q; did you mean %q? use add, remove, or list", action, suggestion))
+		}
+		return usageError(fmt.Sprintf("unknown project action %q; use add, remove, or list", action))
+	}
+	paths, err := setup.DefaultPaths()
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("project "+action, flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
+	manager := setup.ProjectManager{
+		Paths:       paths,
+		Out:         os.Stdout,
+		Getwd:       os.Getwd,
+		LookPath:    exec.LookPath,
+		Commands:    setup.ExecCommands{},
+		DirCommands: setup.ExecDirCommands{},
+		UID:         os.Getuid(),
+		PathEnv:     os.Getenv("PATH"),
+	}
+	switch action {
+	case "add":
+		alias := fs.String("alias", "", "project alias (defaults to the directory basename)")
+		makeDefault := fs.Bool("default", false, "make this the configuration default project")
+		hook := fs.Bool("hook", false, "install and trust the Telegram interaction hook")
+		trust := fs.Bool("trust", false, "replace an untrusted or changed project snapshot when used with -hook")
+		dryRun := fs.Bool("dry-run", false, "show planned changes without writing")
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return usageError(err.Error())
+		}
+		if fs.NArg() > 1 {
+			return unexpectedArgs(fs, `run "cake-bot project add -help" for flags`)
+		}
+		directory := ""
+		if fs.NArg() == 1 {
+			directory = fs.Arg(0)
+		}
+		paths.ConfigPath = *configPath
+		manager.Paths = paths
+		return manager.Add(setup.AddOptions{
+			Directory: directory,
+			Alias:     *alias,
+			Default:   *makeDefault,
+			Hook:      *hook,
+			Trust:     *trust,
+			DryRun:    *dryRun,
+		})
+	case "remove":
+		makeDefault := fs.String("default", "", "default project to use when removing the current default")
+		dryRun := fs.Bool("dry-run", false, "show planned changes without writing")
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return usageError(err.Error())
+		}
+		if fs.NArg() != 1 {
+			return usageError(`project remove requires one alias: cake-bot project remove <alias>`)
+		}
+		paths.ConfigPath = *configPath
+		manager.Paths = paths
+		return manager.Remove(setup.RemoveOptions{Alias: fs.Arg(0), Default: *makeDefault, DryRun: *dryRun})
+	default:
+		jsonOut := fs.Bool("json", false, "print a stable JSON array")
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return usageError(err.Error())
+		}
+		if err := unexpectedArgs(fs, `run "cake-bot project list -help" for flags`); err != nil {
+			return err
+		}
+		paths.ConfigPath = *configPath
+		manager.Paths = paths
+		return manager.List(*jsonOut)
 	}
 }
 

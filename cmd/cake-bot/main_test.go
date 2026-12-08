@@ -186,6 +186,7 @@ func TestSuggest(t *testing.T) {
 		"log":      "logs",
 		"logss":    "logs",
 		"serv":     "service",
+		"proj":     "project",
 		"doctr":    "doctor",
 		"versoin":  "version",
 		"nonsense": "",
@@ -200,9 +201,40 @@ func TestSuggest(t *testing.T) {
 }
 
 func TestSuggestServiceAction(t *testing.T) {
-	actions := []string{"install", "restart", "status", "uninstall"}
-	if got := suggest("restat", actions); got != "restart" {
-		t.Fatalf("suggest(restat) = %q, want restart", got)
+	actions := []string{"install", "restart", "start", "status", "stop", "uninstall"}
+	for name, want := range map[string]string{"restat": "restart", "stp": "stop", "strat": "start"} {
+		t.Run(name, func(t *testing.T) {
+			if got := suggest(name, actions); got != want {
+				t.Fatalf("suggest(%q) = %q, want %q", name, got, want)
+			}
+		})
+	}
+}
+
+func TestReorderFlags(t *testing.T) {
+	fs := flag.NewFlagSet("project add", flag.ContinueOnError)
+	fs.SetOutput(&bytes.Buffer{})
+	alias := fs.String("alias", "", "alias")
+	hook := fs.Bool("hook", false, "hook")
+	fs.String("config", "", "config")
+	args := reorderFlags(fs, []string{"/tmp/project", "-alias", "notes", "-hook", "-config", "/tmp/config.json"})
+	if err := fs.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	if fs.NArg() != 1 || fs.Arg(0) != "/tmp/project" || *alias != "notes" || !*hook {
+		t.Fatalf("args = %q, alias=%q hook=%t", fs.Args(), *alias, *hook)
+	}
+}
+
+func TestProjectCommandUsage(t *testing.T) {
+	err := runProject(nil)
+	var usage usageError
+	if !errors.As(err, &usage) || !strings.Contains(err.Error(), "add, remove, or list") {
+		t.Fatalf("no-action error = %v", err)
+	}
+	err = runProject([]string{"nope"})
+	if !errors.As(err, &usage) || !strings.Contains(err.Error(), "unknown project action") {
+		t.Fatalf("unknown-action error = %v", err)
 	}
 }
 

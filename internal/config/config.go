@@ -77,23 +77,33 @@ func Load(path string) (Config, error) {
 	if err = d.Decode(new(any)); err != io.EOF {
 		return c, errors.New("configuration must contain exactly one JSON object")
 	}
+	if err = c.Validate(); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// Validate applies defaults in place and rejects configurations the bridge
+// cannot run. Project paths are resolved to canonical directories, so callers
+// that mutate a loaded Config should call Validate again before writing it.
+func (c *Config) Validate() error {
 	if c.Routing.Topics == "" {
 		c.Routing.Topics = "off"
 	}
 	if c.Routing.Topics != "off" && c.Routing.Topics != "auto" {
-		return c, errors.New("routing.topics must be off or auto")
+		return errors.New("routing.topics must be off or auto")
 	}
 	if c.Telegram.Format == "" {
 		c.Telegram.Format = "html"
 	}
 	if c.Telegram.Format != "html" && c.Telegram.Format != "plain" {
-		return c, errors.New("telegram.format must be html or plain")
+		return errors.New("telegram.format must be html or plain")
 	}
 	if c.OwnerID <= 0 {
-		return c, errors.New("owner_id must be your positive numeric Telegram user ID")
+		return errors.New("owner_id must be your positive numeric Telegram user ID")
 	}
 	if len(c.Projects) == 0 {
-		return c, errors.New("configure at least one project")
+		return errors.New("configure at least one project")
 	}
 	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	aliases := make([]string, 0, len(c.Projects))
@@ -104,36 +114,36 @@ func Load(path string) (Config, error) {
 	resolvedPaths := make(map[string]string, len(aliases))
 	for i, name := range aliases {
 		if !valid.MatchString(name) {
-			return c, fmt.Errorf("invalid project alias %q", name)
+			return fmt.Errorf("invalid project alias %q", name)
 		}
 		for _, other := range aliases[:i] {
 			if strings.EqualFold(other, name) {
-				return c, fmt.Errorf("project aliases %q and %q differ only by case", other, name)
+				return fmt.Errorf("project aliases %q and %q differ only by case", other, name)
 			}
 		}
 		path := c.Projects[name]
 		if !filepath.IsAbs(path) {
-			return c, fmt.Errorf("project %s requires an absolute directory", name)
+			return fmt.Errorf("project %s requires an absolute directory", name)
 		}
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return c, fmt.Errorf("project %s: %w", name, err)
+			return fmt.Errorf("project %s: %w", name, err)
 		}
 		info, err := os.Stat(resolved)
 		if err != nil {
-			return c, err
+			return err
 		}
 		if !info.IsDir() {
-			return c, fmt.Errorf("project %s is not a directory", name)
+			return fmt.Errorf("project %s is not a directory", name)
 		}
 		if other, ok := resolvedPaths[resolved]; ok {
-			return c, fmt.Errorf("project aliases %q and %q resolve to the same directory %s", other, name, resolved)
+			return fmt.Errorf("project aliases %q and %q resolve to the same directory %s", other, name, resolved)
 		}
 		resolvedPaths[resolved] = name
 		c.Projects[name] = resolved
 	}
 	if _, ok := c.Projects[c.DefaultProject]; !ok {
-		return c, errors.New("default_project must name a configured project")
+		return errors.New("default_project must name a configured project")
 	}
 	if c.CakeBinary == "" {
 		c.CakeBinary = "cake"
@@ -141,12 +151,12 @@ func Load(path string) (Config, error) {
 	if c.StatePath == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
-			return c, err
+			return err
 		}
 		c.StatePath = filepath.Join(dir, "cake-bot", "state.json")
 	}
 	if !filepath.IsAbs(c.StatePath) {
-		return c, errors.New("state_path must be absolute")
+		return errors.New("state_path must be absolute")
 	}
 	if c.Compaction.Binary == "" {
 		c.Compaction.Binary = "cake-compact"
@@ -155,16 +165,16 @@ func Load(path string) (Config, error) {
 		c.Compaction.ThresholdPercent = 80
 	}
 	if c.Compaction.ThresholdPercent < 1 || c.Compaction.ThresholdPercent > 100 {
-		return c, errors.New("compaction.threshold_percent must be between 1 and 100")
+		return errors.New("compaction.threshold_percent must be between 1 and 100")
 	}
 	if c.Compaction.KeepTokens < 0 {
-		return c, errors.New("compaction.keep_tokens must not be negative")
+		return errors.New("compaction.keep_tokens must not be negative")
 	}
 	if c.Lanes.MaxConcurrent < 1 {
-		return c, errors.New("lanes.max_concurrent must be at least 1")
+		return errors.New("lanes.max_concurrent must be at least 1")
 	}
 	if c.Lanes.MaxPendingPerProject < 1 {
-		return c, errors.New("lanes.max_pending_per_project must be at least 1")
+		return errors.New("lanes.max_pending_per_project must be at least 1")
 	}
-	return c, nil
+	return nil
 }

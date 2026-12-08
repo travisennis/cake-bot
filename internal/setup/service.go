@@ -136,6 +136,77 @@ func (s Service) Uninstall() error {
 	return nil
 }
 
+// Installed reports whether the generated service file exists. It does not ask
+// the platform service manager whether the job is currently loaded.
+func (s Service) Installed() bool {
+	path := ""
+	switch s.Paths.Goos {
+	case "darwin":
+		path = s.Paths.LaunchAgentPath()
+	case "linux":
+		path = s.Paths.SystemdUnitPath()
+	default:
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Stop unloads the installed service without removing its service file.
+func (s Service) Stop() error {
+	if s.Commands == nil {
+		s.Commands = ExecCommands{}
+	}
+	switch s.Paths.Goos {
+	case "darwin":
+		domain := fmt.Sprintf("gui/%d", s.UID)
+		out, err := s.Commands.Run("launchctl", "bootout", domain+"/"+s.Paths.Label)
+		if err != nil {
+			if _, probeErr := s.Commands.Run("launchctl", "print", domain+"/"+s.Paths.Label); probeErr != nil {
+				fmt.Fprintf(s.out(), "Service %s is already stopped\n", s.Paths.Label)
+				return nil
+			}
+			return commandFailure("stop launchd service", out, err)
+		}
+		fmt.Fprintf(s.out(), "Stopped launchd service %s\n", s.Paths.Label)
+	case "linux":
+		out, err := s.Commands.Run("systemctl", "--user", "stop", "cake-bot.service")
+		if err != nil {
+			return commandFailure("stop systemd service", out, err)
+		}
+		fmt.Fprintln(s.out(), "Stopped systemd user unit cake-bot.service")
+	default:
+		return fmt.Errorf("background service is not supported on %s", s.Paths.Goos)
+	}
+	return nil
+}
+
+// Start loads the installed service and starts it.
+func (s Service) Start() error {
+	if s.Commands == nil {
+		s.Commands = ExecCommands{}
+	}
+	switch s.Paths.Goos {
+	case "darwin":
+		domain := fmt.Sprintf("gui/%d", s.UID)
+		_, _ = s.Commands.Run("launchctl", "bootout", domain+"/"+s.Paths.Label)
+		out, err := s.Commands.Run("launchctl", "bootstrap", domain, s.Paths.LaunchAgentPath())
+		if err != nil {
+			return commandFailure("start launchd service", out, err)
+		}
+		fmt.Fprintf(s.out(), "Started launchd service %s\n", s.Paths.Label)
+	case "linux":
+		out, err := s.Commands.Run("systemctl", "--user", "start", "cake-bot.service")
+		if err != nil {
+			return commandFailure("start systemd service", out, err)
+		}
+		fmt.Fprintln(s.out(), "Started systemd user unit cake-bot.service")
+	default:
+		return fmt.Errorf("background service is not supported on %s", s.Paths.Goos)
+	}
+	return nil
+}
+
 // Restart asks the platform service manager to restart the installed service.
 func (s Service) Restart() error {
 	if s.Commands == nil {

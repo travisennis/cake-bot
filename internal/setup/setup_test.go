@@ -3,6 +3,7 @@ package setup
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,14 +15,20 @@ import (
 )
 
 type fakeCommands struct {
-	calls      []string
-	err        error
-	failPrefix string
+	calls        []string
+	err          error
+	failPrefix   string
+	failPrefixes []string
 }
 
 func (f *fakeCommands) Run(name string, args ...string) ([]byte, error) {
 	call := name + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
+	for _, prefix := range f.failPrefixes {
+		if strings.HasPrefix(call, prefix) {
+			return []byte("fixture failure"), fmt.Errorf("fixture failure: %s", call)
+		}
+	}
 	if f.failPrefix != "" && strings.HasPrefix(call, f.failPrefix) {
 		return []byte("fixture failure"), errors.New("fixture failure")
 	}
@@ -323,6 +330,77 @@ func TestServiceSystemdInstall(t *testing.T) {
 	}
 	if !commands.saw("systemctl --user daemon-reload") || !commands.saw("systemctl --user enable --now cake-bot.service") {
 		t.Fatalf("commands = %v", commands.calls)
+	}
+}
+
+func TestServiceStopStartAndInstalled(t *testing.T) {
+	t.Run("darwin", func(t *testing.T) {
+		paths := testPaths(t, "darwin")
+		commands := &fakeCommands{}
+		service := Service{Paths: paths, Commands: commands, Out: io.Discard, UID: 501}
+		if service.Installed() {
+			t.Fatal("service reported installed before its plist existed")
+		}
+		if err := os.MkdirAll(paths.LaunchAgentDir(), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.LaunchAgentPath(), []byte("<plist/>"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if !service.Installed() {
+			t.Fatal("service did not report its plist")
+		}
+		if err := service.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if !commands.saw("launchctl bootout gui/501/com.travisennis.cake-bot") {
+			t.Fatalf("stop was not requested: %v", commands.calls)
+		}
+		if !commands.saw("launchctl bootstrap gui/501 " + paths.LaunchAgentPath()) {
+			t.Fatalf("start was not requested: %v", commands.calls)
+		}
+	})
+
+	t.Run("linux", func(t *testing.T) {
+		paths := testPaths(t, "linux")
+		commands := &fakeCommands{}
+		service := Service{Paths: paths, Commands: commands, Out: io.Discard, UID: 1000}
+		if err := os.MkdirAll(paths.SystemdUserDir(), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.SystemdUnitPath(), []byte("[Unit]\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if !service.Installed() {
+			t.Fatal("service did not report its unit")
+		}
+		if err := service.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if !commands.saw("systemctl --user stop cake-bot.service") {
+			t.Fatalf("stop was not requested: %v", commands.calls)
+		}
+		if !commands.saw("systemctl --user start cake-bot.service") {
+			t.Fatalf("start was not requested: %v", commands.calls)
+		}
+	})
+}
+
+func TestServiceStopTreatsUnloadedLaunchdJobAsStopped(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	commands := &fakeCommands{failPrefixes: []string{
+		"launchctl bootout gui/501/com.travisennis.cake-bot",
+		"launchctl print gui/501/com.travisennis.cake-bot",
+	}}
+	service := Service{Paths: paths, Commands: commands, Out: io.Discard, UID: 501}
+	if err := service.Stop(); err != nil {
+		t.Fatal(err)
 	}
 }
 

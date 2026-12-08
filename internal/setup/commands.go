@@ -12,12 +12,32 @@ type Commands interface {
 	Run(name string, args ...string) ([]byte, error)
 }
 
+// DirCommands runs a host command in a selected working directory. Project
+// commands use it for cake trust, which is rooted at a project directory.
+type DirCommands interface {
+	RunDir(dir, name string, args ...string) ([]byte, error)
+}
+
 // ExecCommands runs commands on the host.
 type ExecCommands struct{}
 
+// ExecDirCommands runs commands on the host in dir.
+type ExecDirCommands struct{}
+
 // Run executes name and returns stdout and stderr together.
 func (ExecCommands) Run(name string, args ...string) ([]byte, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	return runCommand("", name, args...)
+}
+
+// RunDir executes name in dir and returns stdout and stderr together.
+func (ExecDirCommands) RunDir(dir, name string, args ...string) ([]byte, error) {
+	return runCommand(dir, name, args...)
+}
+
+func runCommand(dir, name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return out, nil
 	}
