@@ -37,6 +37,12 @@ cp /path/to/cake-bot/examples/interaction-context/interaction_context.py .cake/h
 cp /path/to/cake-bot/examples/interaction-context/telegram.md .cake/hooks/
 ```
 
+If the project is already configured in cake-bot, `cake-bot project add -hook`
+does the copy, registers the hook, and runs `cake trust` instead. It preserves
+an existing `telegram.md` and merges into an existing `hooks.json`; review and
+tune the Markdown afterward. The manual steps below remain useful when
+inspecting or adapting an installation.
+
 The Python command invokes the hook directly, so it does not need executable
 permissions. The Markdown instructions are resolved beside the hook script.
 
@@ -77,6 +83,51 @@ The full example registration is:
 without the intended context. Hook commands are trusted host-side executables,
 not model-sandboxed tools; keep this hook limited to reading its instructions
 and emitting JSON.
+
+## Trust the project
+
+Every regular file under `.cake/` is authority-bearing project configuration,
+and cake records the trusted snapshot per project root. A fresh clone is
+untrusted, and adding or editing `.cake/hooks.json`, `.cake/hooks/telegram.md`,
+or any other file under `.cake/` invalidates the previous record. Trust is not
+per-hook: the whole project snapshot changes.
+
+From the target project root, after copying the hook files and after every
+edit to `telegram.md`, run:
+
+```sh
+cake trust
+cake trust --status
+```
+
+`cake trust` records the current snapshot. `cake trust --status` reports
+`not_required`, `trusted`, `untrusted`, or `changed`; use
+`cake trust --status --json` for the authority files and changed paths. Run it
+before trying the hook from Telegram so the next turn can load the new context.
+
+Cake fails closed with exit status 3 when the project snapshot is untrusted:
+
+```text
+Error: Project configuration requires trust before it can be used:
+  .cake/hooks.json
+
+Run `cake trust` to review and trust this snapshot.
+```
+
+After a hook edit, the same exit status reports the changed file instead:
+
+```text
+Error: Project configuration changed since it was trusted:
+  modified: .cake/hooks/telegram.md
+
+Run `cake trust` again to review the new snapshot.
+```
+
+cake-bot does not pass `--trust-project` or set `CAKE_TRUST_PROJECT=1`, so a
+trusted snapshot must exist on disk. Updating the hook or its Markdown needs
+no bridge restart because cake reads the files on the next turn, but it does
+need another `cake trust`; otherwise the next Telegram turn fails with that
+diagnostic instead of silently skipping the hook.
 
 ## Adapt the project instructions
 
@@ -138,13 +189,18 @@ Expect no stdout and exit status zero. Unknown channels should also emit
 nothing. Invalid input, missing instructions, and empty instructions should
 fail rather than silently omit Telegram context.
 
+`cake-bot doctor` also reports `hook:<alias>`, `trust:<alias>`, and `python3`
+for an installed hook. It runs `cake trust --status` locally; untrusted or
+changed snapshots fail the report, while an unregistered optional hook or a
+missing Markdown file is reported as an error or warning.
+
 ## Try it from Telegram
 
 Ensure the project is in the bridge's `projects` map, restarting the bridge if
 you changed that configuration. Then select `/project your-alias` while idle.
-No `/new` is needed just to activate this hook, and changing the hook or its
-Markdown does not require restarting the bridge: the next cake invocation
-reads them.
+No `/new` is needed just to activate this hook. Changing the hook or its
+Markdown does not require restarting the bridge, but it does require rerunning
+`cake trust` in the project root; the next cake invocation reads both.
 
 Try a task that normally opens a browser. Check that the reply contains the
 useful URL and no desktop application launches. Follow up using “the same
@@ -173,6 +229,10 @@ against actual replies rather than assuming a word limit alone is sufficient.
 - If startup fails, check Python availability, the hook path, valid JSON, and
   the presence of the sibling `telegram.md`. Keep stdout exclusively for the
   JSON response; diagnostics belong on stderr.
+- If cake exits with status 3, run `cake trust --status --json` in the project
+  root, then `cake trust`. The status output names the changed authority file;
+  editing `.cake/hooks/telegram.md` and adding `.cake/hooks.json` both change
+  the snapshot. A bridge restart does not replace a missing trust record.
 - A current turn is unaffected by files edited after it started. Test on the
   next message. Hook edits should not require clearing conversation history.
 - This hook does not add file delivery, remote hosting, new approval flows, or

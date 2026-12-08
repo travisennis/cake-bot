@@ -16,6 +16,8 @@ also enable a Homebrew `brew services` entry.
 ```sh
 cake-bot service status
 cake-bot service restart
+cake-bot service start
+cake-bot service stop
 cake-bot service install
 cake-bot service uninstall
 cake-bot logs
@@ -24,8 +26,10 @@ cake-bot logs -f
 
 `service install` repairs or reinstalls the service after moving the binary or
 configuration; pass `-config` and `-token-file` for non-default paths.
-`service uninstall` stops and removes the service file but leaves configuration,
-token, state, and logs in place.
+`service stop` unloads the installed service without removing its service
+file, and `service start` loads and starts it again. `service uninstall` stops
+and removes the service file but leaves configuration, token, state, and logs
+in place.
 
 After upgrading the Homebrew formula, reinstall the service so the generated
 file is refreshed and the bridge restarts:

@@ -68,20 +68,46 @@ interactive prompts. Existing setups are repaired in place; `-force` rewrites
 the configuration. `-keep-old-binary` retains a `cake-telegram` executable
 during migration.
 
-## Remove or move a project
+## Add, remove, or move a project
 
-Remove the alias from `projects` in `config.json` and restart the service
-(`cake-bot service restart`). On the next start the bridge retires that
-project's saved path, lane, session, and topic binding; any Telegram topic is
-left for you to delete. Retirement is refused while the lane has an active
-task, a running compaction, queued messages, or a failed task waiting for retry
-or discard. Restore the alias, start the bridge, and send `/stop <alias>` in
-Telegram to clear the lane before removing it again.
+After setup, manage projects without editing `config.json`:
 
-Changing a configured alias's path in place is refused because the saved
-conversation may belong to the old directory. To move a project, remove its
-alias, restart once so the bridge retires the old state, then add the alias
-with the new path and restart again. The project starts a fresh conversation.
+```sh
+cake-bot project add "$HOME/Projects/work" -alias work
+cake-bot project add "$HOME/Notes" -alias notes -default
+cake-bot project list
+cake-bot project remove notes -default cake
+```
+
+`project add` defaults to the current directory when no path is given and
+derives the alias from the directory basename. `-alias` overrides it,
+`-default` changes the initial project, and `-dry-run` prints the planned
+change without writing. The command is idempotent, rejects case-only alias
+collisions and duplicate resolved directories, backs up the previous
+configuration to `config.json.bak`, and asks for a bridge restart so the new
+alias is visible. With `-hook`, it installs and merges the Telegram interaction
+hook, then runs `cake trust`; an untrusted or changed project snapshot requires
+`-trust` after review.
+
+`project list` prints the configured aliases and paths with `*` on the default;
+`-json` emits a stable array for scripts.
+
+`project remove` stops a running service, refuses to remove the last project,
+and refuses a lane with an active task, a running compaction, queued messages,
+or a failed task awaiting retry or discard. Clear a busy lane with
+`/stop <alias>` first. The command retires the project's saved path, lane,
+session, topic binding, receipts, queued replies, and default selection, then
+restarts a service that was running. It backs up the configuration to
+`config.json.bak` and the pre-removal state to `state.json.remove.bak`. It
+leaves the Telegram topic, project files, `.cake` hook trust, and cake session
+transcripts untouched; delete the topic in Telegram if desired.
+
+To move a project, remove its alias, then add the same or a new alias at the
+new path. The old saved conversation is retired and the project starts fresh.
+Changing a configured alias's path in place is still refused because the saved
+conversation may belong to the old directory. Manual config edits are also
+supported: remove the alias and restart, and startup will retire idle state;
+use the command when the service is running or the lane may be busy.
 
 ## Add provider keys
 
@@ -121,11 +147,16 @@ cake-bot doctor -network
 
 `doctor` validates the configuration, project paths and default, token and
 environment-file permissions and sizes, cake and cake-compact resolution, state
-parsing and permissions, and service status. It exits nonzero when a required
-check fails; an inactive service and an unsupported service manager are
-warnings so a foreground bridge still passes. A freshly configured host needs
-one bridge start before `state.json` exists. State is read without the bridge's
-exclusive lock and is never rewritten, chmodded, pruned, or migrated.
+parsing and permissions, and service status. For projects with a `.cake`
+directory it also runs `cake trust --status` and reports untrusted or changed
+snapshots; when the Telegram interaction hook is installed it checks the hook
+files, registration, and `python3` resolution. These trust checks are local
+subprocesses and do not contact Telegram or invoke a model. It exits nonzero
+when a required check fails; an inactive service, an unregistered optional
+hook, and an unsupported service manager are warnings so a foreground bridge
+still passes. A freshly configured host needs one bridge start before
+`state.json` exists. State is read without the bridge's exclusive lock and is
+never rewritten, chmodded, pruned, or migrated.
 
 Output contains paths, modes, sizes, and variable counts, never token values,
 provider keys, or environment-file contents. `-json` prints a stable report.
@@ -139,7 +170,12 @@ or `-token-file` to inspect another installation.
 | `cake-bot` | Run the bridge in the foreground |
 | `cake-bot setup` | Configure or repair an installation and its service |
 | `cake-bot doctor` | Validate an installed bridge without a model call |
-| `cake-bot service <action>` | `install`, `uninstall`, `restart`, or `status` |
+| `cake-bot service <action>` | `install`, `uninstall`, `start`, `stop`, `restart`, or `status` |
+| `cake-bot project <action>` | `add`, `remove`, or `list` configured projects |
+| `cake-bot project add -hook` | Install/merge and trust the Telegram interaction hook |
+| `cake-bot project add -default` | Make the added project the configuration default |
+| `cake-bot project remove -default <alias>` | Choose the new default when removing the current one |
+| `cake-bot project list -json` | Print a stable project array for scripts |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print version, revision, and modified state |
 | `cake-bot doctor -json` | Print the doctor report as stable JSON |

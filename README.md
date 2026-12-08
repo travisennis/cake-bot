@@ -43,7 +43,8 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
 | `cake-bot` | Run the bridge in the foreground |
 | `cake-bot setup` | Configure or repair the installation and service |
 | `cake-bot doctor` | Validate an installed bridge without a model call |
-| `cake-bot service <action>` | `install`, `uninstall`, `restart`, or `status` |
+| `cake-bot service <action>` | `install`, `uninstall`, `start`, `stop`, `restart`, or `status` |
+| `cake-bot project <action>` | `add`, `remove`, or `list` configured projects |
 | `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print the build version |
@@ -59,6 +60,17 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
    ```
 
    Setup verifies the token, waits for `/start` in the bot's private chat, records your owner ID, and installs a launchd or systemd user service. Add projects with `-project alias=/absolute/path`, choose a default with `-default-project`, and pass `-service=false` for a foreground-only install.
+
+   After setup, add or remove projects without editing `config.json`:
+
+   ```sh
+   cake-bot project add [directory] -alias name -default
+   cake-bot project add [directory] -hook
+   cake-bot project remove <alias> -default <remaining>
+   cake-bot project list
+   ```
+
+   `-hook` installs the opt-in Telegram interaction hook and trusts the new snapshot; review and tune `.cake/hooks/telegram.md` afterward. If the project already has an untrusted or changed `.cake` snapshot, inspect `cake trust --status` and rerun with `-trust`. See [project interaction](docs/project-interaction-context.md).
 4. Add provider keys cake reads from the environment to the private `env` file beside `config.json`; launchd and systemd do not read shell startup files.
 5. Send `/status` to check the service without invoking a model. Ordinary text starts a real cake task using your configured provider and quota.
 
@@ -138,6 +150,8 @@ A no-op is silent; a failure warns and leaves the conversation unchanged. `/stat
 ```sh
 cake-bot service status
 cake-bot service restart
+cake-bot service start
+cake-bot service stop
 cake-bot service install
 cake-bot service uninstall
 cake-bot logs
