@@ -187,11 +187,23 @@ func TestMigrateLanesFailsClosedForRemovedProjects(t *testing.T) {
 
 func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
 	d := Data{
-		ProjectPaths: map[string]string{"cake": "/saved/cake", "notes": "/saved/notes"},
-		Lanes:        map[string]*Lane{"cake": {}, "notes": {}},
-		Sessions:     map[string]string{"cake": "cake-session", "notes": "notes-session"},
-		Topics:       map[string]int64{"cake": 101, "notes": 102},
-		ReplyIndex:   []ReplyEntry{{MessageID: 1, Project: "cake"}, {MessageID: 2, Project: "notes"}, {MessageID: 3, Project: "cake"}},
+		ProjectPaths:    map[string]string{"cake": "/saved/cake", "notes": "/saved/notes"},
+		Lanes:           map[string]*Lane{"cake": {}, "notes": {}},
+		Sessions:        map[string]string{"cake": "cake-session", "notes": "notes-session"},
+		Topics:          map[string]int64{"cake": 101, "notes": 102},
+		Receipts:        map[string]BurstReceipt{"cake": {BurstID: 1, MessageID: 11}, "notes": {BurstID: 2, MessageID: 12}},
+		DefaultLane:     "cake",
+		ReplyIndex:      []ReplyEntry{{MessageID: 1, Project: "cake"}, {MessageID: 2, Project: "notes"}, {MessageID: 3, Project: "cake"}},
+		PendingDelivery: &Reply{Project: "cake", Text: "pending cake"},
+		Outbox: []Reply{
+			{Project: "cake", Text: "cake reply"},
+			{Project: "notes", Text: "notes reply"},
+			{Text: "global reply"},
+		},
+		FailedReplies: []Reply{
+			{Project: "cake", Text: "failed cake"},
+			{Project: "notes", Text: "failed notes"},
+		},
 		Choices: map[string]Choice{
 			"both":       {Projects: []string{"cake", "notes"}, Snapshots: map[string]string{"cake": "a", "notes": "b"}},
 			"only-cake":  {Projects: []string{"cake"}},
@@ -213,6 +225,24 @@ func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
 	if _, ok := d.Topics["cake"]; ok {
 		t.Fatal("topic binding was kept")
 	}
+	if _, ok := d.Receipts["cake"]; ok {
+		t.Fatal("burst receipt was kept")
+	}
+	if d.Receipts["notes"].MessageID != 12 {
+		t.Fatal("unrelated burst receipt changed")
+	}
+	if d.DefaultLane != "" {
+		t.Fatalf("default lane = %q, want empty", d.DefaultLane)
+	}
+	if d.PendingDelivery != nil {
+		t.Fatalf("pending delivery = %#v, want nil", d.PendingDelivery)
+	}
+	if len(d.Outbox) != 2 || d.Outbox[0].Project != "notes" || d.Outbox[1].Text != "global reply" {
+		t.Fatalf("outbox = %#v", d.Outbox)
+	}
+	if len(d.FailedReplies) != 1 || d.FailedReplies[0].Project != "notes" {
+		t.Fatalf("failed replies = %#v", d.FailedReplies)
+	}
 	if len(d.ReplyIndex) != 1 || d.ReplyIndex[0].MessageID != 2 || d.ReplyIndex[0].Project != "notes" {
 		t.Fatalf("reply index = %#v", d.ReplyIndex)
 	}
@@ -227,6 +257,16 @@ func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
 	}
 	if d.ProjectPaths["notes"] != "/saved/notes" || d.Lanes["notes"] == nil || d.Sessions["notes"] != "notes-session" || d.Topics["notes"] != 102 {
 		t.Fatal("unrelated project state changed")
+	}
+}
+
+func TestRemoveProjectKeepsPendingDeliveryForAnotherProject(t *testing.T) {
+	d := Data{PendingDelivery: &Reply{Project: "notes", Text: "still pending"}}
+	if err := d.RemoveProject("cake"); err != nil {
+		t.Fatal(err)
+	}
+	if d.PendingDelivery == nil || d.PendingDelivery.Project != "notes" || d.PendingDelivery.Text != "still pending" {
+		t.Fatalf("pending delivery = %#v", d.PendingDelivery)
 	}
 }
 

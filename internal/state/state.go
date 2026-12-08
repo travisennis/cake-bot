@@ -438,9 +438,9 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 }
 
 // RemoveProject deletes every saved record for one project: its path, lane,
-// session, topic binding, reply routing, and destination-picker candidates. It
-// refuses while the lane still has work that a restart would otherwise resume
-// or retain.
+// session, topic binding, reply routing, queued delivery, destination-picker
+// candidates, and default selection. It refuses while the lane still has work
+// that a restart would otherwise resume or retain.
 func (d *Data) RemoveProject(name string) error {
 	if lane := d.Lanes[name]; lane != nil {
 		switch {
@@ -458,6 +458,15 @@ func (d *Data) RemoveProject(name string) error {
 	delete(d.Lanes, name)
 	delete(d.Sessions, name)
 	delete(d.Topics, name)
+	delete(d.Receipts, name)
+	if d.DefaultLane == name {
+		d.DefaultLane = ""
+	}
+	if d.PendingDelivery != nil && d.PendingDelivery.Project == name {
+		d.PendingDelivery = nil
+	}
+	d.Outbox = removeProjectReplies(d.Outbox, name)
+	d.FailedReplies = removeProjectReplies(d.FailedReplies, name)
 	kept := make([]ReplyEntry, 0, len(d.ReplyIndex))
 	for _, entry := range d.ReplyIndex {
 		if entry.Project != name {
@@ -466,7 +475,9 @@ func (d *Data) RemoveProject(name string) error {
 	}
 	d.ReplyIndex = kept
 	for token, choice := range d.Choices {
+		delete(choice.Snapshots, name)
 		if len(choice.Projects) == 0 {
+			d.Choices[token] = choice
 			continue
 		}
 		projects := choice.Projects[:0]
@@ -480,10 +491,19 @@ func (d *Data) RemoveProject(name string) error {
 			continue
 		}
 		choice.Projects = projects
-		delete(choice.Snapshots, name)
 		d.Choices[token] = choice
 	}
 	return nil
+}
+
+func removeProjectReplies(replies []Reply, name string) []Reply {
+	kept := replies[:0]
+	for _, reply := range replies {
+		if reply.Project != name {
+			kept = append(kept, reply)
+		}
+	}
+	return kept
 }
 
 func normalizeJob(j Job) Job {
