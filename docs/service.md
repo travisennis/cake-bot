@@ -56,7 +56,8 @@ pmset -g assertions | grep caffeinate
 ```
 
 `cake-bot logs` prints the last 100 lines; pass `-n` for a different count
-and `-follow` or `-f` to stream new lines until interrupted. On macOS it tails
+and `-follow` or `-f` to stream new lines until interrupted. The tail-style
+`cake-bot logs -15` is accepted as `-n 15`. On macOS it tails
 the launchd `service.log` in the cake-bot configuration directory. On Linux it
 tails that file when it exists and otherwise reads the systemd user journal;
 to keep the user service running after logout, enable lingering with:

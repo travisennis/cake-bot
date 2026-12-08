@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,7 +33,13 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		if !errors.Is(err, errDoctorFailed) {
+		if errors.Is(err, errDoctorFailed) {
+			os.Exit(1)
+		}
+		var usage usageError
+		if errors.As(err, &usage) {
+			fmt.Fprintf(os.Stderr, "cake-bot: %s\n", usage)
+		} else {
 			log.Print(err)
 		}
 		os.Exit(1)
@@ -41,8 +48,14 @@ func main() {
 
 var errDoctorFailed = errors.New("doctor found failed checks")
 
+// usageError marks a command-line mistake. main prints it without the log
+// timestamp reserved for runtime failures.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
 func run() error {
-	if len(os.Args) > 1 {
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		switch os.Args[1] {
 		case "setup":
 			return runSetup(os.Args[2:])
@@ -60,6 +73,8 @@ func run() error {
 		case "help":
 			printUsage(os.Stdout)
 			return nil
+		default:
+			return unknownCommand(os.Args[1], os.Args[2:])
 		}
 	}
 	return runBridge()
@@ -84,8 +99,8 @@ func runBridge() error {
 	tokenFile := flag.String("token-file", "", "read bot token from a private file instead of environment")
 	discover := flag.Bool("discover-owner", false, "show sender IDs from private messages to your bot; does not run cake")
 	flag.Parse()
-	if flag.NArg() != 0 {
-		return errors.New("unexpected arguments; use -help")
+	if err := unexpectedArgs(flag.CommandLine, `run "cake-bot -help" for bridge flags`); err != nil {
+		return err
 	}
 	if err := validateModes(*check, *checkBot, *discover, *showConfig, *version); err != nil {
 		return err
@@ -348,6 +363,123 @@ func printUsage(w io.Writer) {
 Run "cake-bot -help" for bridge flags, or "cake-bot setup -help" for setup flags.`)
 }
 
+var commandNames = []string{"doctor", "help", "logs", "migrate", "service", "setup", "version"}
+
+func unknownCommand(name string, args []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "unknown command %q", name)
+	suggestion := suggest(name, commandNames)
+	if suggestion != "" {
+		fmt.Fprintf(&b, "; did you mean %q?", suggestion)
+	}
+	if suggestion == "logs" {
+		if n, ok := requestedLogLines(args); ok {
+			fmt.Fprintf(&b, "\n\nTo show the last %d lines of the service log:\n  cake-bot logs -n %d", n, n)
+		} else {
+			b.WriteString("\n\nTo show the service log:\n  cake-bot logs")
+		}
+	}
+	b.WriteString("\n\nRun \"cake-bot help\" for the command list.")
+	return usageError(b.String())
+}
+
+// requestedLogLines recognizes tail-style arguments such as -15 in a command
+// that was meant for logs.
+func requestedLogLines(args []string) (int, bool) {
+	for i, arg := range args {
+		if arg == "-n" || arg == "--n" {
+			if i+1 < len(args) {
+				if n, err := strconv.Atoi(args[i+1]); err == nil && n >= 0 {
+					return n, true
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-n=") || strings.HasPrefix(arg, "--n=") {
+			if n, err := strconv.Atoi(arg[strings.Index(arg, "=")+1:]); err == nil && n >= 0 {
+				return n, true
+			}
+			continue
+		}
+		if len(arg) > 1 && arg[0] == '-' && arg[1] != '-' {
+			if n, err := strconv.Atoi(arg[1:]); err == nil && n >= 0 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// expandTailStyle accepts the familiar "tail -15" spelling as "-n 15".
+func expandTailStyle(args []string) []string {
+	expanded := make([]string, 0, len(args)+1)
+	for i, arg := range args {
+		if len(arg) > 1 && arg[0] == '-' && arg[1] != '-' {
+			if n, err := strconv.Atoi(arg[1:]); err == nil && n >= 0 {
+				if i == 0 || (args[i-1] != "-n" && args[i-1] != "--n") {
+					expanded = append(expanded, "-n", strconv.Itoa(n))
+					continue
+				}
+			}
+		}
+		expanded = append(expanded, arg)
+	}
+	return expanded
+}
+
+func suggest(name string, candidates []string) string {
+	for _, candidate := range candidates {
+		if len(name) >= 3 && strings.HasPrefix(candidate, name) {
+			return candidate
+		}
+	}
+	best, bestDistance := "", 3
+	for _, candidate := range candidates {
+		if distance := editDistance(name, candidate); distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+	}
+	if bestDistance <= 2 {
+		return best
+	}
+	return ""
+}
+
+func editDistance(a, b string) int {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	previous := make([]int, len(a)+1)
+	current := make([]int, len(a)+1)
+	for i := range previous {
+		previous[i] = i
+	}
+	for j := 1; j <= len(b); j++ {
+		current[0] = j
+		for i := 1; i <= len(a); i++ {
+			cost := 0
+			if a[i-1] != b[j-1] {
+				cost = 1
+			}
+			current[i] = min(previous[i]+1, current[i-1]+1, previous[i-1]+cost)
+		}
+		previous, current = current, previous
+	}
+	return previous[len(a)]
+}
+
+func unexpectedArgs(fs *flag.FlagSet, hint string) error {
+	args := fs.Args()
+	if len(args) == 0 {
+		return nil
+	}
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
+	return usageError(fmt.Sprintf("unexpected arguments: %s; %s", strings.Join(quoted, " "), hint))
+}
+
 func runSetup(args []string) error {
 	paths, err := setup.DefaultPaths()
 	if err != nil {
@@ -369,10 +501,10 @@ func runSetup(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError(err.Error())
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected arguments; use cake-bot setup -help")
+	if err := unexpectedArgs(fs, `run "cake-bot setup -help" for setup flags`); err != nil {
+		return err
 	}
 	paths.ConfigPath = *configPath
 	paths.TokenPath = *tokenPath
@@ -414,10 +546,10 @@ func runMigrate(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError(err.Error())
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected arguments; use cake-bot migrate -help")
+	if err := unexpectedArgs(fs, `run "cake-bot migrate -help" for migrate flags`); err != nil {
+		return err
 	}
 	migrated, err := setup.Migrate(setup.MigrateOptions{
 		Paths:    paths,
@@ -454,10 +586,10 @@ func runDoctor(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError(err.Error())
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected arguments; use cake-bot doctor -help")
+	if err := unexpectedArgs(fs, `run "cake-bot doctor -help" for doctor flags`); err != nil {
+		return err
 	}
 	paths.ConfigPath = *configPath
 	paths.TokenPath = filepath.Join(filepath.Dir(paths.ConfigPath), "bot-token")
@@ -486,13 +618,16 @@ func runDoctor(args []string) error {
 
 func runService(args []string) error {
 	if len(args) == 0 {
-		return errors.New("service requires install, uninstall, restart, or status")
+		return usageError("service requires install, uninstall, restart, or status")
 	}
 	action := args[0]
 	switch action {
 	case "install", "uninstall", "restart", "status":
 	default:
-		return fmt.Errorf("unknown service action %q; use install, uninstall, restart, or status", action)
+		if suggestion := suggest(action, []string{"install", "restart", "status", "uninstall"}); suggestion != "" {
+			return usageError(fmt.Sprintf("unknown service action %q; did you mean %q? use install, uninstall, restart, or status", action, suggestion))
+		}
+		return usageError(fmt.Sprintf("unknown service action %q; use install, uninstall, restart, or status", action))
 	}
 	paths, err := setup.DefaultPaths()
 	if err != nil {
@@ -506,10 +641,10 @@ func runService(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError(err.Error())
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected arguments; use cake-bot service -help")
+	if err := unexpectedArgs(fs, `run "cake-bot service -help" for service flags`); err != nil {
+		return err
 	}
 	paths.ConfigPath = *configPath
 	paths.TokenPath = *tokenPath
@@ -554,14 +689,14 @@ func runLogs(args []string) error {
 	var follow bool
 	fs.BoolVar(&follow, "follow", false, "stream new lines until interrupted")
 	fs.BoolVar(&follow, "f", false, "alias for -follow")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(expandTailStyle(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return usageError(err.Error())
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected arguments; use cake-bot logs -help")
+	if err := unexpectedArgs(fs, `run "cake-bot logs -help" for logs flags`); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"flag"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -150,6 +153,119 @@ func TestInjectedBinaryVersionWins(t *testing.T) {
 	defer func() { binaryVersion = old }()
 	if got := currentBuildVersion().Version; got != "0.1.0" {
 		t.Fatalf("version = %q, want 0.1.0", got)
+	}
+}
+
+func TestUnknownCommandSuggestsLogs(t *testing.T) {
+	err := unknownCommand("log", []string{"-15"})
+	var usage usageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("error type = %T, want usageError", err)
+	}
+	for _, want := range []string{
+		`unknown command "log"`,
+		`did you mean "logs"`,
+		"cake-bot logs -n 15",
+		`cake-bot help`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestUnknownCommandWithoutLineCount(t *testing.T) {
+	err := unknownCommand("log", nil)
+	if !strings.Contains(err.Error(), "cake-bot logs\n") {
+		t.Fatalf("error = %q, want the plain logs command", err)
+	}
+}
+
+func TestSuggest(t *testing.T) {
+	tests := map[string]string{
+		"log":      "logs",
+		"logss":    "logs",
+		"serv":     "service",
+		"doctr":    "doctor",
+		"versoin":  "version",
+		"nonsense": "",
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := suggest(name, commandNames); got != want {
+				t.Fatalf("suggest(%q) = %q, want %q", name, got, want)
+			}
+		})
+	}
+}
+
+func TestSuggestServiceAction(t *testing.T) {
+	actions := []string{"install", "restart", "status", "uninstall"}
+	if got := suggest("restat", actions); got != "restart" {
+		t.Fatalf("suggest(restat) = %q, want restart", got)
+	}
+}
+
+func TestRequestedLogLines(t *testing.T) {
+	tests := []struct {
+		args []string
+		want int
+		ok   bool
+	}{
+		{args: []string{"-15"}, want: 15, ok: true},
+		{args: []string{"-f", "-42"}, want: 42, ok: true},
+		{args: []string{"-n", "7"}, want: 7, ok: true},
+		{args: []string{"-n=9"}, want: 9, ok: true},
+		{args: []string{"-n", "nope"}, ok: false},
+		{args: []string{"--15"}, ok: false},
+		{args: nil, ok: false},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			got, ok := requestedLogLines(tt.args)
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("requestedLogLines(%q) = %d, %t; want %d, %t", tt.args, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestExpandTailStyle(t *testing.T) {
+	tests := []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"-15"}, want: []string{"-n", "15"}},
+		{args: []string{"-f", "-15"}, want: []string{"-f", "-n", "15"}},
+		{args: []string{"-n", "15"}, want: []string{"-n", "15"}},
+		{args: []string{"-n", "-5"}, want: []string{"-n", "-5"}},
+		{args: []string{"--15"}, want: []string{"--15"}},
+		{args: []string{"file"}, want: []string{"file"}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			if got := expandTailStyle(tt.args); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("expandTailStyle(%q) = %q, want %q", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnexpectedArgsNamesTheArguments(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(&bytes.Buffer{})
+	fs.Int("n", 0, "number of lines")
+	if err := fs.Parse([]string{"-n", "5", "log", "-15"}); err != nil {
+		t.Fatal(err)
+	}
+	err := unexpectedArgs(fs, "run test -help")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{`"log"`, `"-15"`, "run test -help"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
 	}
 }
 
