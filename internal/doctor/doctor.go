@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -61,14 +62,15 @@ func (r Report) Failed() bool {
 // override; when empty the environment token or the path beside the
 // configuration is used, matching the bridge.
 type Options struct {
-	Paths     setup.Paths
-	TokenFile string
-	Getenv    func(string) string
-	LookPath  func(string) (string, error)
-	Commands  setup.Commands
-	UID       int
-	Network   bool
-	GetMe     func(context.Context, string) (telegram.BotInfo, error)
+	Paths       setup.Paths
+	TokenFile   string
+	Getenv      func(string) string
+	LookPath    func(string) (string, error)
+	Commands    setup.Commands
+	DirCommands setup.DirCommands
+	UID         int
+	Network     bool
+	GetMe       func(context.Context, string) (telegram.BotInfo, error)
 }
 
 // Run evaluates the installation. It never writes configuration, token, env,
@@ -82,6 +84,9 @@ func Run(opts Options) Report {
 	}
 	if opts.Commands == nil {
 		opts.Commands = setup.ExecCommands{}
+	}
+	if opts.DirCommands == nil {
+		opts.DirCommands = setup.ExecDirCommands{}
 	}
 	if opts.Paths.Goos == "" {
 		opts.Paths.Goos = runtime.GOOS
@@ -99,6 +104,7 @@ func Run(opts Options) Report {
 	} else {
 		report.add("config", StatusOK, "%s (%d projects, default %s)", opts.Paths.ConfigPath, len(cfg.Projects), cfg.DefaultProject)
 		addProjectChecks(&report, cfg)
+		addProjectHealthChecks(&report, cfg, opts)
 		addBinaryChecks(&report, cfg, opts.LookPath)
 	}
 
@@ -152,6 +158,218 @@ func addProjectChecks(report *Report, cfg config.Config) {
 		report.add("project:"+name, StatusOK, "%s", cfg.Projects[name])
 	}
 	report.add("default project", StatusOK, "%s", cfg.DefaultProject)
+}
+
+func addProjectHealthChecks(report *Report, cfg config.Config, opts Options) {
+	names := make([]string, 0, len(cfg.Projects))
+	for name := range cfg.Projects {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	cakePath, cakeErr := opts.LookPath(cfg.CakeBinary)
+	hooksSeen := false
+	for _, name := range names {
+		root := cfg.Projects[name]
+		hook, hookErr := inspectProjectHook(root)
+		hooksSeen = hooksSeen || hook.installed
+		switch {
+		case hookErr != nil:
+			report.add("hook:"+name, StatusError, "%s: %v", root, hookErr)
+		case hook.registered:
+			report.add("hook:"+name, StatusOK, "registered in %s", filepath.Join(root, ".cake", "hooks.json"))
+		case hook.installed:
+			report.add("hook:"+name, StatusWarning, "hook files exist but are not registered in %s", filepath.Join(root, ".cake", "hooks.json"))
+		}
+
+		cakeDir := filepath.Join(root, ".cake")
+		info, err := os.Stat(cakeDir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			report.add("trust:"+name, StatusError, "%s: %v", cakeDir, err)
+			continue
+		}
+		if !info.IsDir() {
+			report.add("trust:"+name, StatusError, "%s is not a directory", cakeDir)
+			continue
+		}
+		if cakeErr != nil {
+			report.add("trust:"+name, StatusWarning, "skipped; cake executable unavailable: %v", cakeErr)
+			continue
+		}
+		out, err := opts.DirCommands.RunDir(root, cakePath, "trust", "--status", "--json")
+		if err != nil {
+			report.add("trust:"+name, StatusError, "cake trust --status failed in %s: %v", root, err)
+			continue
+		}
+		var status doctorTrustReport
+		if err := json.Unmarshal(out, &status); err != nil {
+			report.add("trust:"+name, StatusError, "parse cake trust status in %s: %v", root, err)
+			continue
+		}
+		switch status.Data.State {
+		case "trusted":
+			report.add("trust:"+name, StatusOK, "trusted")
+		case "not_required":
+			if hook.installed {
+				report.add("trust:"+name, StatusWarning, "hook is installed but cake reports no trust requirement")
+			} else {
+				report.add("trust:"+name, StatusOK, "no authority-bearing .cake files")
+			}
+		case "untrusted":
+			report.add("trust:"+name, StatusError, "project is untrusted; run cake trust in %s", root)
+		case "changed":
+			report.add("trust:"+name, StatusError, "project changed%s; run cake trust in %s", trustChangeDetail(status.Data.Changes), root)
+		default:
+			report.add("trust:"+name, StatusError, "cake trust returned unknown state %q in %s", status.Data.State, root)
+		}
+	}
+	if hooksSeen {
+		if path, err := opts.LookPath("python3"); err != nil {
+			report.add("python3", StatusError, "%q not found: %v; the interaction hook needs it on the service PATH", "python3", err)
+		} else {
+			report.add("python3", StatusOK, "%s", path)
+		}
+	}
+}
+
+type doctorTrustReport struct {
+	Data struct {
+		State   string              `json:"state"`
+		Changes []doctorTrustChange `json:"changes"`
+	} `json:"data"`
+}
+
+type doctorTrustChange struct {
+	Change string `json:"change"`
+	Path   string `json:"path"`
+}
+
+func trustChangeDetail(changes []doctorTrustChange) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(changes))
+	for _, change := range changes {
+		if change.Path == "" {
+			continue
+		}
+		if change.Change == "" {
+			parts = append(parts, change.Path)
+		} else {
+			parts = append(parts, change.Change+": "+change.Path)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+type projectHookStatus struct {
+	installed  bool
+	registered bool
+}
+
+func inspectProjectHook(root string) (projectHookStatus, error) {
+	status := projectHookStatus{}
+	script := filepath.Join(root, ".cake", "hooks", "interaction_context.py")
+	markdown := filepath.Join(root, ".cake", "hooks", "telegram.md")
+	hooksPath := filepath.Join(root, ".cake", "hooks.json")
+	scriptExists, err := regularFile(script)
+	if err != nil {
+		return status, err
+	}
+	markdownExists, err := regularFile(markdown)
+	if err != nil {
+		return status, err
+	}
+	registered, hooksExists, err := hookRegistration(hooksPath)
+	if err != nil {
+		status.installed = scriptExists || hooksExists
+		return status, err
+	}
+	status.installed = scriptExists || registered
+	status.registered = registered
+	if !status.installed {
+		return status, nil
+	}
+	if !scriptExists {
+		return status, errors.New("hook is registered but .cake/hooks/interaction_context.py is missing")
+	}
+	if !markdownExists {
+		return status, errors.New("hook is installed but .cake/hooks/telegram.md is missing")
+	}
+	return status, nil
+}
+
+func hookRegistration(path string) (registered, exists bool, err error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, true, fmt.Errorf("%s is not a regular file", path)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return false, true, err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &top); err != nil {
+		return false, true, fmt.Errorf("parse hooks.json: %w", err)
+	}
+	if top == nil {
+		return false, true, errors.New("hooks.json must contain a JSON object")
+	}
+	var hooks map[string]json.RawMessage
+	if raw, ok := top["hooks"]; ok {
+		if err := json.Unmarshal(raw, &hooks); err != nil {
+			return false, true, fmt.Errorf("hooks.json hooks must be an object: %w", err)
+		}
+	}
+	raw, ok := hooks["UserPromptSubmit"]
+	if !ok {
+		return false, true, nil
+	}
+	var groups []json.RawMessage
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		return false, true, fmt.Errorf("hooks.json UserPromptSubmit must be an array: %w", err)
+	}
+	for _, group := range groups {
+		var parsed struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal(group, &parsed); err != nil {
+			return false, true, fmt.Errorf("parse UserPromptSubmit group: %w", err)
+		}
+		for _, hook := range parsed.Hooks {
+			if strings.Contains(hook.Command, "interaction_context.py") {
+				return true, true, nil
+			}
+		}
+	}
+	return false, true, nil
+}
+
+func regularFile(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file", path)
+	}
+	return true, nil
 }
 
 func addBinaryChecks(report *Report, cfg config.Config, lookPath func(string) (string, error)) {
