@@ -97,9 +97,10 @@ type ReplyEntry struct {
 	Project   string `json:"project"`
 }
 
-// ReplyIndexLimit bounds the durable reply index. The oldest entry is evicted
-// first so a long-lived bridge cannot grow state without limit.
-const ReplyIndexLimit = 1000
+// ReplyIndexLimit bounds the durable reply index. Reply routing only needs a
+// recent window of bot messages; the oldest entry is evicted first and an
+// evicted reply falls back to the destination picker.
+const ReplyIndexLimit = 200
 
 // Choice is an acknowledged update awaiting an explicit destination.
 type Choice struct {

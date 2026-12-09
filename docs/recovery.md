@@ -10,7 +10,9 @@ bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
 never overwrites an existing backup. A file from a newer schema fails startup
 with an actionable error and is left untouched. Destination pickers expire after
 24 hours and are capped at 100, oldest first. Failed or uncertain replies are
-capped at 200 entries or 1 MiB serialized, oldest first. The durable outbox
+capped at 200 entries or 1 MiB serialized, oldest first. The reply index keeps
+at most 200 delivered bot messages for reply routing, oldest first; an evicted
+reply falls back to the destination picker. The durable outbox
 accepts at most 1,000 replies or 4 MiB serialized; a reply that would exceed
 either cap is refused and logged instead of evicting pending delivery work.
 Pruning runs at load/startup and after delivery; queued jobs, active jobs,
