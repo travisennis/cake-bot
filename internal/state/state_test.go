@@ -208,6 +208,7 @@ func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
 			"both":       {Projects: []string{"cake", "notes"}, Snapshots: map[string]string{"cake": "a", "notes": "b"}},
 			"only-cake":  {Projects: []string{"cake"}},
 			"only-notes": {Projects: []string{"notes"}, Snapshots: map[string]string{"notes": "b"}},
+			"empty":      {Snapshots: map[string]string{"cake": "a"}},
 		},
 	}
 	if err := d.RemoveProject("cake"); err != nil {
@@ -252,11 +253,74 @@ func TestRemoveProjectClearsOnlyThatProject(t *testing.T) {
 	if _, ok := d.Choices["only-cake"]; ok {
 		t.Fatal("choice with no remaining projects was kept")
 	}
+	if _, ok := d.Choices["empty"]; ok {
+		t.Fatal("choice without projects was kept")
+	}
 	if choice, ok := d.Choices["only-notes"]; !ok || !reflect.DeepEqual(choice.Projects, []string{"notes"}) {
 		t.Fatalf("unrelated choice changed: %#v", choice)
 	}
 	if d.ProjectPaths["notes"] != "/saved/notes" || d.Lanes["notes"] == nil || d.Sessions["notes"] != "notes-session" || d.Topics["notes"] != 102 {
 		t.Fatal("unrelated project state changed")
+	}
+}
+
+func TestProjectNamesIncludesDeliveryAndLegacyState(t *testing.T) {
+	d := Data{
+		ProjectPaths:    map[string]string{"paths": "/p"},
+		Lanes:           map[string]*Lane{"lanes": {}},
+		Sessions:        map[string]string{"sessions": "s"},
+		Topics:          map[string]int64{"topics": 1},
+		Receipts:        map[string]BurstReceipt{"receipts": {}},
+		ReplyIndex:      []ReplyEntry{{Project: "replies"}},
+		Outbox:          []Reply{{Project: "outbox"}},
+		FailedReplies:   []Reply{{Project: "failed"}},
+		PendingDelivery: &Reply{Project: "pending"},
+		Choices:         map[string]Choice{"choice": {Projects: []string{"choice-project"}, Snapshots: map[string]string{"choice-snapshot": "s"}}},
+		Project:         "legacy",
+		Queue:           []Job{{}, {Project: "queued"}},
+		Active:          &Job{},
+	}
+	got := map[string]bool{}
+	for _, name := range d.ProjectNames() {
+		got[name] = true
+	}
+	for _, want := range []string{"paths", "lanes", "sessions", "topics", "receipts", "replies", "outbox", "failed", "pending", "choice-project", "choice-snapshot", "legacy", "queued"} {
+		if !got[want] {
+			t.Fatalf("ProjectNames missing %q: %#v", want, d.ProjectNames())
+		}
+	}
+}
+
+func TestRemoveProjectRefusesLegacyWorkAndClearsLegacyDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data Data
+		want string
+	}{
+		{"queued", Data{Project: "gone", Queue: []Job{{Project: "gone"}}}, "queued legacy message"},
+		{"active", Data{Project: "gone", Active: &Job{Project: "gone"}}, "active legacy task"},
+		{"defaulted queue", Data{Project: "gone", Queue: []Job{{}}}, "queued legacy message"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := tc.data
+			err := d.RemoveProject("gone")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("RemoveProject error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	d := Data{
+		Project:      "gone",
+		DefaultLane:  "gone",
+		ProjectPaths: map[string]string{"gone": "/saved/gone"},
+		Lanes:        map[string]*Lane{"gone": {}},
+	}
+	if err := d.RemoveProject("gone"); err != nil {
+		t.Fatal(err)
+	}
+	if d.Project != "" || d.DefaultLane != "" {
+		t.Fatalf("legacy defaults were not cleared: project=%q default=%q", d.Project, d.DefaultLane)
 	}
 }
 

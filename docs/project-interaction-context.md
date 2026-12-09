@@ -18,15 +18,20 @@ instructions in that project.
 
 The environment marker is a bridge convention, not a built-in cake flag or an
 instruction visible to the model by itself. The hook supplies the instructions.
-Without the marker, the example hook emits nothing. Use `UserPromptSubmit`,
-rather than only session creation, so instruction edits apply to the next turn
-of an existing conversation.
+Without the marker, the example hook emits nothing. The hook is registered for
+the project, so it also runs on local CLI invocations; when its files are valid
+it is inert locally, but `fail_closed` blocks the turn if Python or
+`telegram.md` is missing or broken. Use `UserPromptSubmit`, rather than only
+session creation, so instruction edits apply to the next turn of an existing
+conversation.
 
 ## Install in a project
 
-Requires Python 3 available on the bridge process's PATH. The bridge must include
-the channel-marker change (commit `63181f1` or later); restart an older running
-bridge after installing the updated executable.
+Requires Python 3 available on the bridge process's PATH. The
+`cake-bot project add -hook` command checks for `python3` before writing
+configuration. The bridge must include the channel-marker change (commit
+`63181f1` or later); restart an older running bridge after installing the
+updated executable.
 
 From the target project's root, copy these example files, replacing
 `/path/to/cake-bot` with the location of this repository:
@@ -101,7 +106,8 @@ cake trust --status
 ```
 
 `cake trust` records the current snapshot. `cake trust --status` reports
-`not_required`, `trusted`, `untrusted`, or `changed`; use
+`not_required`, `trusted`, `untrusted`, `changed`, or `invalid`; the JSON form
+includes `invalid_reason` for a malformed or unsafe trust record. Use
 `cake trust --status --json` for the authority files and changed paths. Run it
 before trying the hook from Telegram so the next turn can load the new context.
 
@@ -190,9 +196,15 @@ nothing. Invalid input, missing instructions, and empty instructions should
 fail rather than silently omit Telegram context.
 
 `cake-bot doctor` also reports `hook:<alias>`, `trust:<alias>`, and `python3`
-for an installed hook. It runs `cake trust --status` locally; untrusted or
-changed snapshots fail the report, while an unregistered optional hook or a
-missing Markdown file is reported as an error or warning.
+for an installed hook. It validates the version and basic entry shape of
+`.cake/hooks.json` and `.cake/hooks.local.json`, reports an empty or missing
+script or Markdown file as an error when the hook is registered, and notes a
+registration without `fail_closed`. An unregistered optional hook, including a
+partial file set, is a warning. Untrusted, changed, and invalid trust records
+fail the report. The `python3` check uses the invoking shell's PATH; confirm the
+service PATH separately (see `docs/service.md`). Pass `-run-hooks` to execute an
+installed hook with a sample `UserPromptSubmit` event and verify that it emits
+`additional_context`; this runs project code and is not the default.
 
 ## Try it from Telegram
 

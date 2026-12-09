@@ -2556,6 +2556,91 @@ func TestStartupRefusesToRetireProjectWithUnfinishedWork(t *testing.T) {
 	}
 }
 
+func TestStartupRetiresLegacyDefaultForRemovedProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"book-agent"}, func(d *state.Data) {
+		d.Project = "cake"
+		d.ProjectPaths = map[string]string{"cake": "/saved/cake"}
+		d.Sessions = map[string]string{"cake": "cake-session"}
+	}, "", nil, nil)
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	d := &h.b.Store.Data
+	if d.Project != "" {
+		t.Fatalf("legacy default = %q, want empty", d.Project)
+	}
+	if _, ok := d.ProjectPaths["cake"]; ok {
+		t.Fatal("removed legacy project path was kept")
+	}
+	if d.DefaultLane != "book-agent" {
+		t.Fatalf("default lane = %q, want book-agent", d.DefaultLane)
+	}
+}
+
+func TestStartupRetiresRemovedDeliveryState(t *testing.T) {
+	h := newHarnessProjects(t, []string{"book-agent"}, func(d *state.Data) {
+		d.Outbox = []state.Reply{{ChatID: testOwner, Project: "cake", Text: "stale reply"}}
+		d.FailedReplies = []state.Reply{{ChatID: testOwner, Project: "cake", Text: "failed reply"}}
+		d.PendingDelivery = &state.Reply{ChatID: testOwner, Project: "cake", Text: "pending reply"}
+		d.Receipts = map[string]state.BurstReceipt{"cake": {BurstID: 1, MessageID: 7}}
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 7, Project: "cake"}, {MessageID: 8, Project: "book-agent"}}
+		d.Choices = map[string]state.Choice{"choice": {Projects: []string{"cake"}, Snapshots: map[string]string{"cake": "old"}, CreatedAt: time.Now().Unix()}}
+	}, "", nil, nil)
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	d := &h.b.Store.Data
+	if len(d.Outbox) != 0 || len(d.FailedReplies) != 0 || d.PendingDelivery != nil {
+		t.Fatalf("delivery state kept: outbox=%#v failed=%#v pending=%#v", d.Outbox, d.FailedReplies, d.PendingDelivery)
+	}
+	if _, ok := d.Receipts["cake"]; ok {
+		t.Fatal("removed receipt was kept")
+	}
+	if len(d.ReplyIndex) != 1 || d.ReplyIndex[0].Project != "book-agent" {
+		t.Fatalf("reply index = %#v", d.ReplyIndex)
+	}
+	if _, ok := d.Choices["choice"]; ok {
+		t.Fatal("choice for removed project was kept")
+	}
+}
+
+func TestStartupRefusesLegacyQueuedWorkForRemovedProject(t *testing.T) {
+	h := newHarnessProjects(t, []string{"book-agent"}, func(d *state.Data) {
+		d.Project = "cake"
+		d.Queue = []state.Job{{ChatID: testOwner, Project: "cake", Prompt: "waiting"}}
+	}, "", nil, nil)
+	waitClosed(t, h.done)
+	if h.err == nil || !strings.Contains(h.err.Error(), "queued legacy message") {
+		t.Fatalf("startup error = %v", h.err)
+	}
+}
+
+func TestUpdateDirectoryRetiresSingleProjectPicker(t *testing.T) {
+	b := &Bridge{
+		Config: config.Config{OwnerID: testOwner, Projects: map[string]string{"cake": "/cake"}, Routing: config.Routing{Topics: "off"}},
+		Store:  &state.Store{Data: state.Data{DefaultLane: "cake", DirectoryID: 42}},
+	}
+	b.updateDirectory(&b.Store.Data)
+	if len(b.Store.Data.Outbox) != 1 {
+		t.Fatalf("outbox = %#v", b.Store.Data.Outbox)
+	}
+	reply := b.Store.Data.Outbox[0]
+	if !reply.Directory || len(reply.Buttons) != 0 || !strings.Contains(reply.Text, "Current project") {
+		t.Fatalf("retired directory reply = %#v", reply)
+	}
+
+	b = &Bridge{
+		Config: config.Config{OwnerID: testOwner, Projects: map[string]string{"cake": "/cake"}, Routing: config.Routing{Topics: "off"}},
+		Store:  &state.Store{Data: state.Data{DefaultLane: "cake"}},
+	}
+	b.updateDirectory(&b.Store.Data)
+	if len(b.Store.Data.Outbox) != 0 {
+		t.Fatalf("single-project startup created a directory message: %#v", b.Store.Data.Outbox)
+	}
+}
+
 func TestStartupRefusesMovedProjectPath(t *testing.T) {
 	h := newHarnessProjects(t, []string{"p"}, nil, "", nil, func(b *Bridge) {
 		b.Store.Data.ProjectPaths = map[string]string{"p": "/old/path"}

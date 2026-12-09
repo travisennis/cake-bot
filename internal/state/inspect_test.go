@@ -69,6 +69,35 @@ func TestInspectDoesNotLockMutateOrChmod(t *testing.T) {
 	}
 }
 
+func TestPeekDecodesWithoutMutatingLocksOrBackups(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	legacy := []byte(`{"project":"cake","offset":7,"sessions":{"cake":"session"},"queue":[{"update_id":1,"chat_id":2,"project":"cake","prompt":"wait"}]}`)
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, exists, err := Peek(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists || data.Project != "cake" || len(data.Queue) != 1 || data.Sessions["cake"] != "session" {
+		t.Fatalf("peeked data = %#v, exists=%t", data, exists)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(contents, legacy) {
+		t.Fatal("peek migrated or rewrote the legacy state")
+	}
+	if _, err := os.Stat(path + ".v0.bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("peek created a backup: %v", err)
+	}
+	if _, err := os.Stat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("peek created a lock file: %v", err)
+	}
+}
+
 func TestInspectLegacyDoesNotMigrateOrBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")

@@ -19,6 +19,24 @@ var interactionTelegramMarkdown []byte
 
 const interactionHookCommand = "python3 .cake/hooks/interaction_context.py"
 
+// HookFileVersion is the only hooks.json version cake loads. Project add writes
+// it when absent; doctor rejects anything else before a turn fails.
+const HookFileVersion = 1
+
+// hookEventSources mirrors cake's HookEvent::has_source table. It also acts as
+// the supported-event allowlist so project add and doctor reject a file that
+// cake's loader would reject.
+var hookEventSources = map[string]bool{
+	"SessionStart":       true,
+	"UserPromptSubmit":   false,
+	"PreToolUse":         true,
+	"PostToolUse":        true,
+	"PostToolUseFailure": true,
+	"Stop":               false,
+	"ErrorOccurred":      false,
+	"SessionEnd":         false,
+}
+
 const agentsException = `Add this exception to the project's AGENTS.md when it has desktop/browser handoffs:
 
 ## Interaction channel
@@ -32,9 +50,10 @@ Ordinary local CLI invocations retain the desktop workflows.`
 
 type trustReport struct {
 	Data struct {
-		State     string       `json:"state"`
-		Authority []trustEntry `json:"authority"`
-		Changes   []trustEntry `json:"changes"`
+		State         string       `json:"state"`
+		InvalidReason string       `json:"invalid_reason"`
+		Authority     []trustEntry `json:"authority"`
+		Changes       []trustEntry `json:"changes"`
 	} `json:"data"`
 }
 
@@ -71,7 +90,10 @@ func (m ProjectManager) trustProject(projectRoot, cakePath string) error {
 }
 
 func trustDetail(report trustReport) string {
-	paths := make([]string, 0, len(report.Data.Authority)+len(report.Data.Changes))
+	paths := make([]string, 0, len(report.Data.Authority)+len(report.Data.Changes)+1)
+	if reason := strings.TrimSpace(report.Data.InvalidReason); reason != "" {
+		paths = append(paths, "invalid: "+reason)
+	}
 	for _, entry := range report.Data.Authority {
 		if entry.Path != "" {
 			paths = append(paths, "authority "+entry.Path)
@@ -93,6 +115,11 @@ func trustDetail(report trustReport) string {
 }
 
 func (m ProjectManager) installInteractionHook(projectRoot string, dryRun bool) error {
+	localPath := filepath.Join(projectRoot, ".cake", "hooks.local.json")
+	localRegistered, _, _, err := InspectHookFile(localPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", localPath, err)
+	}
 	hookDir := filepath.Join(projectRoot, ".cake", "hooks")
 	files := []struct {
 		path string
@@ -119,9 +146,19 @@ func (m ProjectManager) installInteractionHook(projectRoot string, dryRun bool) 
 	if info, err := os.Lstat(hooksPath); err == nil && info.Mode().IsRegular() {
 		hookMode = info.Mode().Perm()
 	}
-	hookConfig, hooksChanged, err := prepareHookConfig(hooksPath)
-	if err != nil {
-		return err
+	var hookConfig []byte
+	hooksChanged := false
+	if localRegistered {
+		// Do not add a second registration when the personal hooks file already
+		// provides one; cake loads both files additively.
+		if _, _, _, err := InspectHookFile(hooksPath); err != nil {
+			return fmt.Errorf("%s: %w", hooksPath, err)
+		}
+	} else {
+		hookConfig, hooksChanged, err = prepareHookConfig(hooksPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	for _, file := range files {
@@ -140,6 +177,8 @@ func (m ProjectManager) installInteractionHook(projectRoot string, dryRun bool) 
 	}
 
 	switch {
+	case localRegistered:
+		fmt.Fprintf(m.out(), "Hook already registered in %s\n", localPath)
 	case !hooksChanged:
 		fmt.Fprintf(m.out(), "Hook already registered in %s\n", hooksPath)
 	case dryRun:
@@ -152,6 +191,103 @@ func (m ProjectManager) installInteractionHook(projectRoot string, dryRun bool) 
 	}
 	fmt.Fprintln(m.out(), "\n"+agentsException)
 	return nil
+}
+
+type hookFileSnapshot struct {
+	path   string
+	exists bool
+	data   []byte
+	mode   os.FileMode
+}
+
+// hookFilesSnapshot records the hook files and directories before project add
+// changes them, so a later configuration or trust failure can be rolled back.
+type hookFilesSnapshot struct {
+	files          []hookFileSnapshot
+	cakeDir        string
+	hookDir        string
+	cakeDirExisted bool
+	hookDirExisted bool
+}
+
+func snapshotHookFiles(projectRoot string) (*hookFilesSnapshot, error) {
+	cakeDir := filepath.Join(projectRoot, ".cake")
+	hookDir := filepath.Join(cakeDir, "hooks")
+	snapshot := &hookFilesSnapshot{cakeDir: cakeDir, hookDir: hookDir}
+	var err error
+	snapshot.cakeDirExisted, err = dirExists(cakeDir)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.hookDirExisted, err = dirExists(hookDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range []string{
+		filepath.Join(hookDir, "interaction_context.py"),
+		filepath.Join(hookDir, "telegram.md"),
+		filepath.Join(cakeDir, "hooks.json"),
+	} {
+		file := hookFileSnapshot{path: path}
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			snapshot.files = append(snapshot.files, file)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", path)
+		}
+		file.exists = true
+		file.mode = info.Mode().Perm()
+		file.data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		snapshot.files = append(snapshot.files, file)
+	}
+	return snapshot, nil
+}
+
+func restoreHookFiles(snapshot *hookFilesSnapshot) error {
+	if snapshot == nil {
+		return nil
+	}
+	var firstErr error
+	for _, file := range snapshot.files {
+		var err error
+		if file.exists {
+			err = writeFileAtomic(file.path, file.data, file.mode)
+		} else {
+			err = removeIfExists(file.path)
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if !snapshot.hookDirExisted {
+		_ = os.Remove(snapshot.hookDir)
+	}
+	if !snapshot.cakeDirExisted {
+		_ = os.Remove(snapshot.cakeDir)
+	}
+	return firstErr
+}
+
+func dirExists(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%s is not a directory", path)
+	}
+	return true, nil
 }
 
 func prepareHookConfig(path string) ([]byte, bool, error) {
@@ -183,6 +319,13 @@ func mergeHookRegistration(contents []byte) ([]byte, bool, error) {
 	if top == nil {
 		return nil, false, errors.New("hooks.json must contain a JSON object")
 	}
+	_, hasVersion, err := parseHookVersion(top)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := validateHookShape(top); err != nil {
+		return nil, false, err
+	}
 	hooks := make(map[string]json.RawMessage)
 	if raw, ok := top["hooks"]; ok {
 		if err := json.Unmarshal(raw, &hooks); err != nil {
@@ -209,7 +352,15 @@ func mergeHookRegistration(contents []byte) ([]byte, bool, error) {
 		}
 		for _, hook := range parsed.Hooks {
 			if strings.Contains(hook.Command, "interaction_context.py") {
-				return contents, false, nil
+				if hasVersion {
+					return contents, false, nil
+				}
+				top["version"] = json.RawMessage("1")
+				data, err := json.MarshalIndent(top, "", "  ")
+				if err != nil {
+					return nil, false, err
+				}
+				return append(data, '\n'), true, nil
 			}
 		}
 	}
@@ -248,7 +399,7 @@ func mergeHookRegistration(contents []byte) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	top["hooks"] = hooksData
-	if _, ok := top["version"]; !ok {
+	if !hasVersion {
 		top["version"] = json.RawMessage("1")
 	}
 	data, err := json.MarshalIndent(top, "", "  ")
@@ -256,4 +407,166 @@ func mergeHookRegistration(contents []byte) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return append(data, '\n'), true, nil
+}
+
+// ValidateHookFile parses a hooks file, requires the one version cake
+// supports, and validates the hook entry shape. Doctor uses it before
+// reporting a project hook as healthy.
+func ValidateHookFile(contents []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &top); err != nil {
+		return fmt.Errorf("parse hooks.json: %w", err)
+	}
+	if top == nil {
+		return errors.New("hooks.json must contain a JSON object")
+	}
+	_, present, err := parseHookVersion(top)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return errors.New("hooks.json is missing version 1")
+	}
+	if _, ok := top["hooks"]; !ok {
+		return errors.New("hooks.json is missing hooks")
+	}
+	return validateHookShape(top)
+}
+
+// InspectHookFile validates a hooks file and reports whether it registers the
+// interaction hook. failClosed reports the setting on the first matching
+// command; exists distinguishes a missing file from a malformed one.
+func InspectHookFile(path string) (registered, failClosed, exists bool, err error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, false, nil
+	}
+	if err != nil {
+		return false, false, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, false, true, fmt.Errorf("%s is not a regular file", path)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return false, false, true, err
+	}
+	if err := ValidateHookFile(contents); err != nil {
+		return false, false, true, err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &top); err != nil {
+		return false, false, true, fmt.Errorf("parse hooks.json: %w", err)
+	}
+	var hooks map[string]json.RawMessage
+	if raw, ok := top["hooks"]; ok {
+		if err := json.Unmarshal(raw, &hooks); err != nil {
+			return false, false, true, fmt.Errorf("hooks.json hooks must be an object: %w", err)
+		}
+		if hooks == nil {
+			return false, false, true, errors.New("hooks.json hooks must be an object")
+		}
+	}
+	raw, ok := hooks["UserPromptSubmit"]
+	if !ok {
+		return false, false, true, nil
+	}
+	var groups []json.RawMessage
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		return false, false, true, fmt.Errorf("hooks.json UserPromptSubmit must be an array: %w", err)
+	}
+	if groups == nil {
+		return false, false, true, errors.New("hooks.json UserPromptSubmit must be an array")
+	}
+	for _, group := range groups {
+		var parsed struct {
+			Hooks []struct {
+				Command    string `json:"command"`
+				FailClosed bool   `json:"fail_closed"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal(group, &parsed); err != nil {
+			return false, false, true, fmt.Errorf("parse UserPromptSubmit group: %w", err)
+		}
+		for _, hook := range parsed.Hooks {
+			if strings.Contains(hook.Command, "interaction_context.py") {
+				return true, hook.FailClosed, true, nil
+			}
+		}
+	}
+	return false, false, true, nil
+}
+
+func validateHookShape(top map[string]json.RawMessage) error {
+	raw, ok := top["hooks"]
+	if !ok {
+		return nil
+	}
+	var hooks map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &hooks); err != nil {
+		return fmt.Errorf("hooks.json hooks must be an object: %w", err)
+	}
+	if hooks == nil {
+		return errors.New("hooks.json hooks must be an object")
+	}
+	for event, rawGroups := range hooks {
+		hasSource, supported := hookEventSources[event]
+		if !supported {
+			return fmt.Errorf("hooks.json %s is not a supported hook event", event)
+		}
+		var groups []json.RawMessage
+		if err := json.Unmarshal(rawGroups, &groups); err != nil {
+			return fmt.Errorf("hooks.json %s must be an array: %w", event, err)
+		}
+		if groups == nil {
+			return fmt.Errorf("hooks.json %s must be an array", event)
+		}
+		for _, group := range groups {
+			var parsed struct {
+				Matcher *string `json:"matcher"`
+				Hooks   []struct {
+					Type          string  `json:"type"`
+					Command       string  `json:"command"`
+					Timeout       *int    `json:"timeout"`
+					FailClosed    *bool   `json:"fail_closed"`
+					StatusMessage *string `json:"status_message"`
+				} `json:"hooks"`
+			}
+			if err := json.Unmarshal(group, &parsed); err != nil {
+				return fmt.Errorf("hooks.json %s group: %w", event, err)
+			}
+			if parsed.Matcher != nil && !hasSource {
+				return fmt.Errorf("hooks.json %s does not support a matcher", event)
+			}
+			if parsed.Hooks == nil {
+				return fmt.Errorf("hooks.json %s group must contain a hooks array", event)
+			}
+			for _, hook := range parsed.Hooks {
+				if hook.Type != "command" {
+					return fmt.Errorf("hooks.json %s hook type must be command, got %q", event, hook.Type)
+				}
+				if strings.TrimSpace(hook.Command) == "" {
+					return fmt.Errorf("hooks.json %s hook command is empty", event)
+				}
+				if hook.Timeout != nil && *hook.Timeout < 0 {
+					return fmt.Errorf("hooks.json %s hook timeout must not be negative", event)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func parseHookVersion(top map[string]json.RawMessage) (version int, present bool, err error) {
+	raw, ok := top["version"]
+	if !ok {
+		return 0, false, nil
+	}
+	if err := json.Unmarshal(raw, &version); err != nil {
+		return 0, true, fmt.Errorf("hooks.json version must be an integer: %w", err)
+	}
+	if version != HookFileVersion {
+		return version, true, fmt.Errorf("unsupported hooks.json version %d; expected %d", version, HookFileVersion)
+	}
+	return version, true, nil
 }

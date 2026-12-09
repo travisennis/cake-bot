@@ -960,27 +960,12 @@ func (b *Bridge) replyChat(chat int64) int64 {
 
 // reconcileProjects retires state for projects that are no longer configured
 // and records the resolved path of every configured project. A project with
-// unfinished work is never retired implicitly; its lane must be cleared first.
-// A configured project whose path changed is rejected because its saved
-// conversation may belong to the old directory.
+// unfinished work is never retired implicitly; its lane, legacy queue, or
+// legacy active task must be cleared first. A configured project whose path
+// changed is rejected because its saved conversation may belong to the old
+// directory.
 func (b *Bridge) reconcileProjects(d *state.Data) error {
-	saved := make(map[string]bool, len(d.ProjectPaths)+len(d.Lanes))
-	for name := range d.ProjectPaths {
-		saved[name] = true
-	}
-	for name := range d.Lanes {
-		saved[name] = true
-	}
-	for name := range d.Sessions {
-		saved[name] = true
-	}
-	for name := range d.Topics {
-		saved[name] = true
-	}
-	names := make([]string, 0, len(saved))
-	for name := range saved {
-		names = append(names, name)
-	}
+	names := d.ProjectNames()
 	sort.Strings(names)
 	for _, name := range names {
 		path, configured := b.Config.Projects[name]

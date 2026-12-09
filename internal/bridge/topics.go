@@ -226,7 +226,11 @@ func (b *Bridge) bindTopic(m *telegram.Message, d *state.Data, s *scheduler, fie
 }
 
 func (b *Bridge) updateDirectory(d *state.Data) {
-	if len(b.Config.Projects) < 2 || b.hasTopics() {
+	if b.hasTopics() {
+		return
+	}
+	if len(b.Config.Projects) < 2 {
+		b.retireDirectory(d)
 		return
 	}
 	r := state.Reply{ChatID: b.Config.OwnerID, Text: "Current project · " + d.DefaultLane, Directory: true, Buttons: [][]state.Button{{{Text: "Switch project", CallbackData: "picker"}}}}
@@ -235,6 +239,25 @@ func (b *Bridge) updateDirectory(d *state.Data) {
 			d.Outbox[i] = r
 			return
 		}
+	}
+	if err := b.enqueueReply(r); err != nil {
+		return
+	}
+}
+
+// retireDirectory removes the project-picker buttons when the chat no longer
+// has more than one project. It only touches an existing or pending directory
+// message so a single-project startup does not create one.
+func (b *Bridge) retireDirectory(d *state.Data) {
+	r := state.Reply{ChatID: b.Config.OwnerID, Text: "Current project · " + d.DefaultLane, Directory: true}
+	for i := range d.Outbox {
+		if d.Outbox[i].Directory {
+			d.Outbox[i] = r
+			return
+		}
+	}
+	if d.DirectoryID == 0 {
+		return
 	}
 	if err := b.enqueueReply(r); err != nil {
 		return

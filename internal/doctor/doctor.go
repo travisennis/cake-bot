@@ -3,6 +3,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,7 +71,9 @@ type Options struct {
 	DirCommands setup.DirCommands
 	UID         int
 	Network     bool
+	RunHooks    bool
 	GetMe       func(context.Context, string) (telegram.BotInfo, error)
+	RunHook     func(context.Context, string, []string, []byte, string, ...string) ([]byte, error)
 }
 
 // Run evaluates the installation. It never writes configuration, token, env,
@@ -96,6 +99,9 @@ func Run(opts Options) Report {
 			return telegram.New(token).GetMe(ctx)
 		}
 	}
+	if opts.RunHook == nil {
+		opts.RunHook = runHook
+	}
 
 	report := Report{Config: opts.Paths.ConfigPath}
 	cfg, cfgErr := config.Load(opts.Paths.ConfigPath)
@@ -116,6 +122,9 @@ func Run(opts Options) Report {
 		statePath = cfg.StatePath
 	}
 	addStateCheck(&report, statePath)
+	if cfgErr == nil {
+		addStateProjectChecks(&report, cfg)
+	}
 
 	addServiceCheck(&report, opts)
 
@@ -160,6 +169,34 @@ func addProjectChecks(report *Report, cfg config.Config) {
 	report.add("default project", StatusOK, "%s", cfg.DefaultProject)
 }
 
+func addStateProjectChecks(report *Report, cfg config.Config) {
+	data, exists, err := state.Peek(cfg.StatePath)
+	if err != nil || !exists {
+		return
+	}
+	ordered := data.ProjectNames()
+	sort.Strings(ordered)
+	for _, name := range ordered {
+		root, configured := cfg.Projects[name]
+		if configured {
+			if old, ok := data.ProjectPaths[name]; ok && old != root {
+				report.add("state project:"+name, StatusError, "saved path %s differs from configured %s; startup will refuse", old, root)
+			}
+			continue
+		}
+		if work := data.ProjectWork(name); work != "" {
+			report.add("state project:"+name, StatusError, "saved project is no longer configured but still has %s; restore it and use /stop %s before removing it", work, name)
+		} else {
+			report.add("state project:"+name, StatusWarning, "saved project is no longer configured; startup will retire it")
+		}
+	}
+	if data.DefaultLane != "" {
+		if _, ok := cfg.Projects[data.DefaultLane]; !ok {
+			report.add("state default", StatusWarning, "saved default project %q is no longer configured; startup will use %q", data.DefaultLane, cfg.DefaultProject)
+		}
+	}
+}
+
 func addProjectHealthChecks(report *Report, cfg config.Config, opts Options) {
 	names := make([]string, 0, len(cfg.Projects))
 	for name := range cfg.Projects {
@@ -176,9 +213,24 @@ func addProjectHealthChecks(report *Report, cfg config.Config, opts Options) {
 		case hookErr != nil:
 			report.add("hook:"+name, StatusError, "%s: %v", root, hookErr)
 		case hook.registered:
-			report.add("hook:"+name, StatusOK, "registered in %s", filepath.Join(root, ".cake", "hooks.json"))
+			detail := "registered in " + hook.registeredPath
+			if !hook.failClosed {
+				detail += " (fail_closed is not set)"
+			}
+			report.add("hook:"+name, StatusOK, "%s", detail)
 		case hook.installed:
-			report.add("hook:"+name, StatusWarning, "hook files exist but are not registered in %s", filepath.Join(root, ".cake", "hooks.json"))
+			detail := fmt.Sprintf("hook files exist but are not registered in %s", filepath.Join(root, ".cake", "hooks.json"))
+			if hook.problem != "" {
+				detail += "; " + hook.problem
+			}
+			report.add("hook:"+name, StatusWarning, "%s", detail)
+		}
+		if opts.RunHooks && hook.installed && hookErr == nil {
+			if err := runProjectHook(root, opts); err != nil {
+				report.add("hook run:"+name, StatusError, "%s: %v", root, err)
+			} else {
+				report.add("hook run:"+name, StatusOK, "sample UserPromptSubmit emitted context")
+			}
 		}
 
 		cakeDir := filepath.Join(root, ".cake")
@@ -209,6 +261,12 @@ func addProjectHealthChecks(report *Report, cfg config.Config, opts Options) {
 			continue
 		}
 		switch status.Data.State {
+		case "invalid":
+			detail := "project trust record is invalid"
+			if reason := strings.TrimSpace(status.Data.InvalidReason); reason != "" {
+				detail += ": " + reason
+			}
+			report.add("trust:"+name, StatusError, "%s; run cake trust in %s", detail, root)
 		case "trusted":
 			report.add("trust:"+name, StatusOK, "trusted")
 		case "not_required":
@@ -229,15 +287,69 @@ func addProjectHealthChecks(report *Report, cfg config.Config, opts Options) {
 		if path, err := opts.LookPath("python3"); err != nil {
 			report.add("python3", StatusError, "%q not found: %v; the interaction hook needs it on the service PATH", "python3", err)
 		} else {
-			report.add("python3", StatusOK, "%s", path)
+			report.add("python3", StatusOK, "%s (from the invoking PATH; the service may use a different PATH)", path)
 		}
 	}
 }
 
+func runProjectHook(root string, opts Options) error {
+	pythonPath, err := opts.LookPath("python3")
+	if err != nil {
+		return fmt.Errorf("python3: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stdin := []byte("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"doctor\"}\n")
+	out, err := opts.RunHook(ctx, root, hookEnvironment("telegram"), stdin, pythonPath, ".cake/hooks/interaction_context.py")
+	if err != nil {
+		return err
+	}
+	var payload struct {
+		AdditionalContext string `json:"additional_context"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return fmt.Errorf("hook output is not JSON: %w", err)
+	}
+	if strings.TrimSpace(payload.AdditionalContext) == "" {
+		return errors.New("hook output has no additional_context")
+	}
+	return nil
+}
+
+func hookEnvironment(channel string) []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "CAKE_INTERACTION_CHANNEL=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "CAKE_INTERACTION_CHANNEL="+channel)
+}
+
+func runHook(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			return stdout.Bytes(), fmt.Errorf("%s: %w", name, err)
+		}
+		return stdout.Bytes(), fmt.Errorf("%s: %w: %s", name, err, detail)
+	}
+	return stdout.Bytes(), nil
+}
+
 type doctorTrustReport struct {
 	Data struct {
-		State   string              `json:"state"`
-		Changes []doctorTrustChange `json:"changes"`
+		State         string              `json:"state"`
+		InvalidReason string              `json:"invalid_reason"`
+		Changes       []doctorTrustChange `json:"changes"`
 	} `json:"data"`
 }
 
@@ -268,15 +380,17 @@ func trustChangeDetail(changes []doctorTrustChange) string {
 }
 
 type projectHookStatus struct {
-	installed  bool
-	registered bool
+	installed      bool
+	registered     bool
+	failClosed     bool
+	registeredPath string
+	problem        string
 }
 
 func inspectProjectHook(root string) (projectHookStatus, error) {
 	status := projectHookStatus{}
 	script := filepath.Join(root, ".cake", "hooks", "interaction_context.py")
 	markdown := filepath.Join(root, ".cake", "hooks", "telegram.md")
-	hooksPath := filepath.Join(root, ".cake", "hooks.json")
 	scriptExists, err := regularFile(script)
 	if err != nil {
 		return status, err
@@ -285,77 +399,87 @@ func inspectProjectHook(root string) (projectHookStatus, error) {
 	if err != nil {
 		return status, err
 	}
-	registered, hooksExists, err := hookRegistration(hooksPath)
-	if err != nil {
-		status.installed = scriptExists || hooksExists
-		return status, err
+	scriptContent := false
+	if scriptExists {
+		scriptContent, err = fileHasContent(script)
+		if err != nil {
+			return status, err
+		}
 	}
-	status.installed = scriptExists || registered
-	status.registered = registered
+	markdownContent := false
+	if markdownExists {
+		markdownContent, err = fileHasContent(markdown)
+		if err != nil {
+			return status, err
+		}
+	}
+	for _, path := range []string{filepath.Join(root, ".cake", "hooks.json"), filepath.Join(root, ".cake", "hooks.local.json")} {
+		matched, failClosed, exists, err := setup.InspectHookFile(path)
+		if err != nil {
+			status.installed = scriptExists || markdownExists || exists
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				rel = path
+			}
+			return status, fmt.Errorf("%s: %w", rel, err)
+		}
+		if matched {
+			status.registered = true
+			status.registeredPath = path
+			status.failClosed = status.failClosed || failClosed
+		}
+	}
+	status.installed = scriptExists || markdownExists || status.registered
 	if !status.installed {
 		return status, nil
 	}
+	if status.registered {
+		switch {
+		case !scriptExists:
+			return status, errors.New("hook is registered but .cake/hooks/interaction_context.py is missing")
+		case !markdownExists:
+			return status, errors.New("hook is registered but .cake/hooks/telegram.md is missing")
+		case !scriptContent:
+			return status, errors.New(".cake/hooks/interaction_context.py is empty")
+		case !markdownContent:
+			return status, errors.New(".cake/hooks/telegram.md is empty")
+		}
+		return status, nil
+	}
+	problems := make([]string, 0, 4)
 	if !scriptExists {
-		return status, errors.New("hook is registered but .cake/hooks/interaction_context.py is missing")
+		problems = append(problems, ".cake/hooks/interaction_context.py is missing")
+	} else if !scriptContent {
+		problems = append(problems, ".cake/hooks/interaction_context.py is empty")
 	}
 	if !markdownExists {
-		return status, errors.New("hook is installed but .cake/hooks/telegram.md is missing")
+		problems = append(problems, ".cake/hooks/telegram.md is missing")
+	} else if !markdownContent {
+		problems = append(problems, ".cake/hooks/telegram.md is empty")
 	}
+	status.problem = strings.Join(problems, "; ")
 	return status, nil
 }
 
-func hookRegistration(path string) (registered, exists bool, err error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
-	}
+func fileHasContent(path string) (bool, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	if !info.Mode().IsRegular() {
-		return false, true, fmt.Errorf("%s is not a regular file", path)
-	}
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return false, true, err
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(contents, &top); err != nil {
-		return false, true, fmt.Errorf("parse hooks.json: %w", err)
-	}
-	if top == nil {
-		return false, true, errors.New("hooks.json must contain a JSON object")
-	}
-	var hooks map[string]json.RawMessage
-	if raw, ok := top["hooks"]; ok {
-		if err := json.Unmarshal(raw, &hooks); err != nil {
-			return false, true, fmt.Errorf("hooks.json hooks must be an object: %w", err)
+	defer f.Close()
+	buf := make([]byte, 4096)
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 && len(bytes.TrimSpace(buf[:n])) > 0 {
+			return true, nil
+		}
+		if errors.Is(readErr, io.EOF) {
+			return false, nil
+		}
+		if readErr != nil {
+			return false, readErr
 		}
 	}
-	raw, ok := hooks["UserPromptSubmit"]
-	if !ok {
-		return false, true, nil
-	}
-	var groups []json.RawMessage
-	if err := json.Unmarshal(raw, &groups); err != nil {
-		return false, true, fmt.Errorf("hooks.json UserPromptSubmit must be an array: %w", err)
-	}
-	for _, group := range groups {
-		var parsed struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		}
-		if err := json.Unmarshal(group, &parsed); err != nil {
-			return false, true, fmt.Errorf("parse UserPromptSubmit group: %w", err)
-		}
-		for _, hook := range parsed.Hooks {
-			if strings.Contains(hook.Command, "interaction_context.py") {
-				return true, true, nil
-			}
-		}
-	}
-	return false, true, nil
 }
 
 func regularFile(path string) (bool, error) {

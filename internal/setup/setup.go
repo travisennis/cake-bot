@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/travisennis/cake-bot/internal/config"
@@ -273,7 +272,6 @@ func resolveProjects(opts Options, deps Deps) (map[string]string, string, error)
 	}
 	projects := make(map[string]string, len(list))
 	order := make([]string, 0, len(list))
-	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	for _, project := range list {
 		if strings.TrimSpace(project.Path) == "" {
 			return nil, "", errors.New("project path is empty")
@@ -297,8 +295,8 @@ func resolveProjects(opts Options, deps Deps) (map[string]string, string, error)
 		if alias == "" {
 			alias = sanitizeAlias(filepath.Base(resolved))
 		}
-		if !valid.MatchString(alias) {
-			return nil, "", fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
+		if err := validateProjectAlias(alias); err != nil {
+			return nil, "", err
 		}
 		if _, exists := projects[alias]; exists {
 			return nil, "", fmt.Errorf("duplicate project alias %q", alias)

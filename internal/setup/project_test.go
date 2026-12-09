@@ -14,10 +14,11 @@ import (
 )
 
 type fakeDirCommands struct {
-	calls     []string
-	status    string
-	statusErr error
-	trustErr  error
+	calls         []string
+	status        string
+	invalidReason string
+	statusErr     error
+	trustErr      error
 }
 
 func (f *fakeDirCommands) RunDir(dir, name string, args ...string) ([]byte, error) {
@@ -32,7 +33,7 @@ func (f *fakeDirCommands) RunDir(dir, name string, args ...string) ([]byte, erro
 			if state == "" {
 				state = "not_required"
 			}
-			return []byte(fmt.Sprintf(`{"data":{"state":%q,"authority":[{"path":".cake/hooks.json"}]}}`, state)), nil
+			return []byte(fmt.Sprintf(`{"data":{"state":%q,"invalid_reason":%q,"authority":[{"path":".cake/hooks.json"}]}}`, state, f.invalidReason)), nil
 		}
 	}
 	if f.trustErr != nil {
@@ -342,6 +343,21 @@ func TestProjectAddHookTrustGate(t *testing.T) {
 	}
 }
 
+func TestProjectAddHookTrustGateShowsInvalidReason(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "invalid")
+	if err := os.MkdirAll(filepath.Join(project, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	trust := &fakeDirCommands{status: "invalid", invalidReason: "trust record is a symlink"}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, trust)
+	err := manager.Add(AddOptions{Directory: project, Hook: true})
+	if err == nil || !strings.Contains(err.Error(), "trust record is a symlink") {
+		t.Fatalf("invalid trust error = %v", err)
+	}
+}
+
 func TestProjectAddHookDryRunWritesNothing(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
@@ -516,7 +532,7 @@ func TestProjectRemoveRestoresStateWhenConfigWriteFails(t *testing.T) {
 	}
 }
 
-func TestProjectRemoveRefusesBusyLaneAndRestartsService(t *testing.T) {
+func TestProjectRemoveRefusesBusyLaneBeforeStoppingService(t *testing.T) {
 	paths := testPaths(t, "linux")
 	first := t.TempDir()
 	second := t.TempDir()
@@ -554,8 +570,11 @@ func TestProjectRemoveRefusesBusyLaneAndRestartsService(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "queued message") {
 		t.Fatalf("remove error = %v", err)
 	}
-	if !commands.saw("systemctl --user stop cake-bot.service") || !commands.saw("systemctl --user start cake-bot.service") {
-		t.Fatalf("service calls = %v", commands.calls)
+	if len(commands.calls) != 0 {
+		t.Fatalf("refused removal touched the service: %v", commands.calls)
+	}
+	if _, err := os.Stat(paths.StatePath + ".remove.bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused removal left a state backup: %v", err)
 	}
 	loaded, err := config.Load(paths.ConfigPath)
 	if err != nil {
@@ -563,6 +582,17 @@ func TestProjectRemoveRefusesBusyLaneAndRestartsService(t *testing.T) {
 	}
 	if _, ok := loaded.Projects["cake"]; !ok {
 		t.Fatal("failed removal changed configuration")
+	}
+	out.Reset()
+	err = manager.Remove(RemoveOptions{Alias: "cake", Default: "notes", DryRun: true})
+	if err == nil || !strings.Contains(err.Error(), "queued message") {
+		t.Fatalf("dry-run busy error = %v", err)
+	}
+	if strings.Contains(out.String(), "Would remove project") {
+		t.Fatalf("dry-run claimed removal was possible: %q", out.String())
+	}
+	if len(commands.calls) != 0 {
+		t.Fatalf("dry-run touched the service: %v", commands.calls)
 	}
 }
 
@@ -650,6 +680,333 @@ func TestProjectListSortsAndMarksDefault(t *testing.T) {
 	}
 	if len(projects) != 2 || projects[0].Alias != "alpha" || !projects[0].Default || projects[1].Alias != "cake" {
 		t.Fatalf("JSON projects = %#v", projects)
+	}
+}
+
+func TestProjectAddAliasValidationReservesAllAndLeadingDash(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := t.TempDir()
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{})
+	for _, alias := range []string{"all", "ALL", "-notes"} {
+		if err := manager.Add(AddOptions{Directory: project, Alias: alias}); err == nil {
+			t.Fatalf("accepted reserved alias %q", alias)
+		}
+	}
+}
+
+func TestProjectAddDefaultOnExistingProjectReportsDefaultChange(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	first := t.TempDir()
+	second := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, first)
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Projects["notes"] = second
+	if err := writeConfig(paths.ConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	manager := newProjectTestManager(t, paths, &out, &fakeCommands{}, &fakeDirCommands{})
+	if err := manager.Add(AddOptions{Directory: second, Alias: "notes", Default: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `Set default project "notes"`) || strings.Contains(out.String(), "Added project") {
+		t.Fatalf("default-only output = %q", out.String())
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.DefaultProject != "notes" {
+		t.Fatalf("default project = %q, want notes", loaded.DefaultProject)
+	}
+
+	loaded.DefaultProject = "cake"
+	if err := writeConfig(paths.ConfigPath, loaded); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := manager.Add(AddOptions{Directory: second, Alias: "notes", Default: true, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `Would set default project to "notes"`) || strings.Contains(out.String(), "Would add project") {
+		t.Fatalf("dry-run default-only output = %q", out.String())
+	}
+	after, err := os.ReadFile(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("dry-run default change wrote configuration")
+	}
+}
+
+func TestProjectAddHookRejectsUnsupportedVersion(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "hooked")
+	if err := os.MkdirAll(filepath.Join(project, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hooksPath := filepath.Join(project, ".cake", "hooks.json")
+	original := []byte(`{"version":2,"hooks":{}}`)
+	if err := os.WriteFile(hooksPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{status: "not_required"})
+	err := manager.Add(AddOptions{Directory: project, Alias: "hooked", Hook: true})
+	if err == nil || !strings.Contains(err.Error(), "unsupported hooks.json version 2") {
+		t.Fatalf("unsupported-version error = %v", err)
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Projects["hooked"]; ok {
+		t.Fatal("failed hook add left the project configured")
+	}
+	got, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("hooks.json changed on failure: %s", got)
+	}
+}
+
+func TestProjectAddHookRejectsUnsupportedLocalVersion(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "local-hooked")
+	if err := os.MkdirAll(filepath.Join(project, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".cake", "hooks.local.json"), []byte(`{"version":2,"hooks":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{status: "not_required"})
+	err := manager.Add(AddOptions{Directory: project, Alias: "local-hooked", Hook: true})
+	if err == nil || !strings.Contains(err.Error(), "unsupported hooks.json version 2") {
+		t.Fatalf("local unsupported-version error = %v", err)
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Projects["local-hooked"]; ok {
+		t.Fatal("failed local hook add left the project configured")
+	}
+}
+
+func TestProjectAddHookRespectsLocalRegistration(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "local-registered")
+	if err := os.MkdirAll(filepath.Join(project, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(project, ".cake", "hooks.local.json")
+	registered := []byte(`{"version":1,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py","fail_closed":true}]}]}}`)
+	if err := os.WriteFile(local, registered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hooksPath := filepath.Join(project, ".cake", "hooks.json")
+	original := []byte(`{"version":1,"hooks":{}}`)
+	if err := os.WriteFile(hooksPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	manager := newProjectTestManager(t, paths, &out, &fakeCommands{}, &fakeDirCommands{status: "not_required"})
+	if err := manager.Add(AddOptions{Directory: project, Alias: "local-registered", Hook: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("hooks.json changed despite local registration: %s", got)
+	}
+	for _, name := range []string{"interaction_context.py", "telegram.md"} {
+		if _, err := os.Stat(filepath.Join(project, ".cake", "hooks", name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if !strings.Contains(out.String(), "already registered in") || !strings.Contains(out.String(), "hooks.local.json") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestProjectAddHookFillsMissingVersionForExistingRegistration(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "registered")
+	if err := os.MkdirAll(filepath.Join(project, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hooksPath := filepath.Join(project, ".cake", "hooks.json")
+	if err := os.WriteFile(hooksPath, []byte(`{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py"}]}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{status: "not_required"})
+	if err := manager.Add(AddOptions{Directory: project, Alias: "registered", Hook: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Version != HookFileVersion {
+		t.Fatalf("version = %d, want %d: %s", parsed.Version, HookFileVersion, data)
+	}
+	if strings.Count(string(data), interactionHookCommand) != 1 {
+		t.Fatalf("existing hook was duplicated: %s", data)
+	}
+}
+
+func TestProjectAddHookRequiresPython3(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := t.TempDir()
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{status: "not_required"})
+	manager.LookPath = func(name string) (string, error) {
+		if name == "python3" {
+			return "", errors.New("not found")
+		}
+		return "/usr/local/bin/cake", nil
+	}
+	if err := manager.Add(AddOptions{Directory: project, Alias: "python", Hook: true}); err == nil || !strings.Contains(err.Error(), "python3") {
+		t.Fatalf("python3 error = %v", err)
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Projects["python"]; ok {
+		t.Fatal("python3 failure left the project configured")
+	}
+}
+
+func TestProjectAddHookRollsBackWhenTrustFails(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, t.TempDir())
+	project := filepath.Join(t.TempDir(), "rollback")
+	if err := os.MkdirAll(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	trust := &fakeDirCommands{status: "not_required", trustErr: errors.New("trust failed")}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, trust)
+	err := manager.Add(AddOptions{Directory: project, Alias: "rollback", Hook: true})
+	if err == nil || !strings.Contains(err.Error(), "trust failed") {
+		t.Fatalf("trust failure = %v", err)
+	}
+	loaded, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Projects["rollback"]; ok {
+		t.Fatal("failed trust left the project configured")
+	}
+	for _, name := range []string{"interaction_context.py", "telegram.md"} {
+		if _, err := os.Stat(filepath.Join(project, ".cake", "hooks", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed trust left %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(project, ".cake", "hooks.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed trust left hooks.json: %v", err)
+	}
+}
+
+func TestProjectRemoveClearsLegacyDefault(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	first := t.TempDir()
+	second := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, first)
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Projects["notes"] = second
+	if err := writeConfig(paths.ConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Data.ProjectPaths = map[string]string{"cake": first, "notes": second}
+	store.Data.Project = "cake"
+	store.Data.Lanes = map[string]*state.Lane{"cake": {}, "notes": {}}
+	store.Data.Sessions = map[string]string{"cake": "session"}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{})
+	if err := manager.Remove(RemoveOptions{Alias: "cake", Default: "notes"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err = state.Open(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if store.Data.Project != "" {
+		t.Fatalf("legacy project = %q, want empty", store.Data.Project)
+	}
+	if store.Data.DefaultLane != "notes" {
+		t.Fatalf("default lane = %q, want notes", store.Data.DefaultLane)
+	}
+}
+
+func TestProjectRemoveRefusesLegacyQueuedWork(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	first := t.TempDir()
+	second := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, first)
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Projects["notes"] = second
+	if err := writeConfig(paths.ConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(paths.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Data.Project = "cake"
+	store.Data.ProjectPaths = map[string]string{"cake": first, "notes": second}
+	store.Data.Queue = []state.Job{{Project: "cake", Prompt: "waiting"}}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manager := newProjectTestManager(t, paths, &strings.Builder{}, &fakeCommands{}, &fakeDirCommands{})
+	err = manager.Remove(RemoveOptions{Alias: "cake", Default: "notes"})
+	if err == nil || !strings.Contains(err.Error(), "queued legacy message") {
+		t.Fatalf("legacy queue error = %v", err)
+	}
+	if _, err := os.Stat(paths.StatePath + ".remove.bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused removal left a state backup: %v", err)
 	}
 }
 

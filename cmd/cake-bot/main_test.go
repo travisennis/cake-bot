@@ -226,6 +226,17 @@ func TestReorderFlags(t *testing.T) {
 	}
 }
 
+func TestGroupHelp(t *testing.T) {
+	for _, args := range [][]string{{"-help"}, {"--help"}, {"-h"}} {
+		if err := runProject(args); err != nil {
+			t.Fatalf("runProject(%q) = %v", args, err)
+		}
+		if err := runService(args); err != nil {
+			t.Fatalf("runService(%q) = %v", args, err)
+		}
+	}
+}
+
 func TestProjectCommandUsage(t *testing.T) {
 	err := runProject(nil)
 	var usage usageError

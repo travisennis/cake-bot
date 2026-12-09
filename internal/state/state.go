@@ -437,22 +437,125 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 	return nil
 }
 
-// RemoveProject deletes every saved record for one project: its path, lane,
-// session, topic binding, reply routing, queued delivery, destination-picker
-// candidates, and default selection. It refuses while the lane still has work
-// that a restart would otherwise resume or retain.
-func (d *Data) RemoveProject(name string) error {
+// ProjectNames returns every project referenced by saved state, including
+// legacy queue fields and delivery-only records. Callers sort and compare the
+// result with the configured projects.
+func (d *Data) ProjectNames() []string {
+	names := make(map[string]bool)
+	add := func(name string) {
+		if name != "" {
+			names[name] = true
+		}
+	}
+	for name := range d.ProjectPaths {
+		add(name)
+	}
+	for name := range d.Lanes {
+		add(name)
+	}
+	for name := range d.Sessions {
+		add(name)
+	}
+	for name := range d.Topics {
+		add(name)
+	}
+	for name := range d.Receipts {
+		add(name)
+	}
+	for _, entry := range d.ReplyIndex {
+		add(entry.Project)
+	}
+	for _, reply := range d.Outbox {
+		add(reply.Project)
+	}
+	for _, reply := range d.FailedReplies {
+		add(reply.Project)
+	}
+	if d.PendingDelivery != nil {
+		add(d.PendingDelivery.Project)
+	}
+	for _, choice := range d.Choices {
+		for _, name := range choice.Projects {
+			add(name)
+		}
+		for name := range choice.Snapshots {
+			add(name)
+		}
+	}
+	legacyDefault := d.Project
+	if legacyDefault == "" {
+		legacyDefault = d.DefaultLane
+	}
+	add(d.Project)
+	for _, job := range d.Queue {
+		name := job.Project
+		if name == "" {
+			name = legacyDefault
+		}
+		add(name)
+	}
+	if d.Active != nil {
+		name := d.Active.Project
+		if name == "" {
+			name = legacyDefault
+		}
+		add(name)
+	}
+	result := make([]string, 0, len(names))
+	for name := range names {
+		result = append(result, name)
+	}
+	return result
+}
+
+// ProjectWork describes unfinished work that a restart would resume or retain
+// for one project. It returns an empty string when the project can be retired.
+// Legacy global queue fields are included because they are migrated on startup.
+func (d *Data) ProjectWork(name string) string {
 	if lane := d.Lanes[name]; lane != nil {
 		switch {
 		case lane.Active != nil:
-			return errors.New("an active task")
+			return "an active task"
 		case lane.Compacting:
-			return errors.New("a running compaction")
+			return "a running compaction"
 		case len(lane.Pending) > 0:
-			return fmt.Errorf("%d queued message(s)", len(lane.Pending))
+			return fmt.Sprintf("%d queued message(s)", len(lane.Pending))
 		case lane.Failed != nil:
-			return errors.New("a failed task awaiting retry or discard")
+			return "a failed task awaiting retry or discard"
 		}
+	}
+	legacyDefault := d.Project
+	if legacyDefault == "" {
+		legacyDefault = d.DefaultLane
+	}
+	for _, job := range d.Queue {
+		project := job.Project
+		if project == "" {
+			project = legacyDefault
+		}
+		if project == name {
+			return "a queued legacy message"
+		}
+	}
+	if d.Active != nil {
+		project := d.Active.Project
+		if project == "" {
+			project = legacyDefault
+		}
+		if project == name {
+			return "an active legacy task"
+		}
+	}
+	return ""
+}
+
+// RemoveProject deletes every saved record for one project: its path, lane,
+// session, topic binding, reply routing, queued delivery, destination-picker
+// candidates, and default selection. It refuses while the lane or legacy
+// queue still has work that a restart would otherwise resume or retain.
+func (d *Data) RemoveProject(name string) error {
+	if work := d.ProjectWork(name); work != "" {
+		return errors.New(work)
 	}
 	delete(d.ProjectPaths, name)
 	delete(d.Lanes, name)
@@ -461,6 +564,9 @@ func (d *Data) RemoveProject(name string) error {
 	delete(d.Receipts, name)
 	if d.DefaultLane == name {
 		d.DefaultLane = ""
+	}
+	if d.Project == name {
+		d.Project = ""
 	}
 	if d.PendingDelivery != nil && d.PendingDelivery.Project == name {
 		d.PendingDelivery = nil
@@ -477,7 +583,7 @@ func (d *Data) RemoveProject(name string) error {
 	for token, choice := range d.Choices {
 		delete(choice.Snapshots, name)
 		if len(choice.Projects) == 0 {
-			d.Choices[token] = choice
+			delete(d.Choices, token)
 			continue
 		}
 		projects := choice.Projects[:0]

@@ -585,6 +585,7 @@ func runDoctor(args []string) error {
 	tokenPath := fs.String("token-file", "", "private bot token file; defaults to the file beside the configuration unless TELEGRAM_BOT_TOKEN is set")
 	jsonOut := fs.Bool("json", false, "print the report as JSON")
 	network := fs.Bool("network", false, "also call Telegram getMe to check bot identity (network)")
+	runHooks := fs.Bool("run-hooks", false, "execute installed project hooks with a sample prompt event (runs project code)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -604,6 +605,7 @@ func runDoctor(args []string) error {
 		Commands:  setup.ExecCommands{},
 		UID:       os.Getuid(),
 		Network:   *network,
+		RunHooks:  *runHooks,
 	})
 	if *jsonOut {
 		err = doctor.WriteJSON(os.Stdout, report)
@@ -619,7 +621,24 @@ func runDoctor(args []string) error {
 	return nil
 }
 
+func isHelpArg(arg string) bool {
+	return arg == "-help" || arg == "--help" || arg == "-h"
+}
+
+func printServiceUsage() {
+	fmt.Fprintln(os.Stdout, "usage: cake-bot service <install|uninstall|start|stop|restart|status> [flags]")
+	fs := flag.NewFlagSet("service", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
+	fs.String("config", "", "configuration JSON path")
+	fs.String("token-file", "", "private bot token file")
+	fs.PrintDefaults()
+}
+
 func runService(args []string) error {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		printServiceUsage()
+		return nil
+	}
 	if len(args) == 0 {
 		return usageError("service requires install, uninstall, start, stop, restart, or status")
 	}
@@ -717,7 +736,19 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && value.IsBoolFlag()
 }
 
+func printProjectUsage() {
+	fmt.Fprintln(os.Stdout, "usage: cake-bot project <add|remove|list> [flags]")
+	fmt.Fprintln(os.Stdout, "  add     register a project; -hook installs the interaction hook")
+	fmt.Fprintln(os.Stdout, "  remove  retire a project and its saved bridge state")
+	fmt.Fprintln(os.Stdout, "  list    print configured projects")
+	fmt.Fprintln(os.Stdout, `run "cake-bot project <action> -help" for action flags`)
+}
+
 func runProject(args []string) error {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		printProjectUsage()
+		return nil
+	}
 	if len(args) == 0 {
 		return usageError("project requires add, remove, or list")
 	}

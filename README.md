@@ -166,7 +166,7 @@ State is private, written atomically, and locked to one bridge process; use one 
 
 ## Project-specific behavior
 
-Every cake child receives `CAKE_INTERACTION_CHANNEL=telegram`. A project can opt into a `UserPromptSubmit` hook that adds remote-workflow instructions while leaving its local CLI behavior unchanged; see the [project interaction guide](docs/project-interaction-context.md).
+Every cake child receives `CAKE_INTERACTION_CHANNEL=telegram`. A project can opt into a `UserPromptSubmit` hook that adds remote-workflow instructions when the channel is Telegram. The hook needs Python and a trusted `.cake` snapshot; it emits nothing for a valid local run, but `fail_closed` blocks the turn if the hook fails. See the [project interaction guide](docs/project-interaction-context.md).
 
 ## Docs
 

@@ -105,7 +105,10 @@ func (m ProjectManager) service() Service {
 }
 
 // Add registers one project, optionally scaffolding the Telegram interaction
-// hook. Configuration is written only after validation and trust preflight.
+// hook. Validation and the trust preflight happen before any write. The
+// configuration is written before the hook so a configuration failure cannot
+// leave a trusted hook for an unregistered project; hook and configuration
+// writes are rolled back together if trust or hook installation fails.
 func (m ProjectManager) Add(opts AddOptions) error {
 	cfg, err := config.Load(m.Paths.ConfigPath)
 	if err != nil {
@@ -126,10 +129,6 @@ func (m ProjectManager) Add(opts AddOptions) error {
 	if alias == "" {
 		alias = sanitizeAlias(filepath.Base(projectRoot))
 	}
-	if !projectAliasPattern.MatchString(alias) {
-		return fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
-	}
-
 	originalDefault := cfg.DefaultProject
 	existed := false
 	if existing, ok := cfg.Projects[alias]; ok {
@@ -138,6 +137,9 @@ func (m ProjectManager) Add(opts AddOptions) error {
 			return fmt.Errorf("project alias %q already points to %s, not %s", alias, existing, projectRoot)
 		}
 	} else {
+		if err := validateProjectAlias(alias); err != nil {
+			return err
+		}
 		for name, path := range cfg.Projects {
 			if strings.EqualFold(name, alias) {
 				return fmt.Errorf("project alias %q conflicts with configured alias %q (aliases ignore case)", alias, name)
@@ -155,18 +157,21 @@ func (m ProjectManager) Add(opts AddOptions) error {
 		return err
 	}
 
-	configChanged := !existed
-	if opts.Default && originalDefault != alias {
-		configChanged = true
-	}
+	added := !existed
+	defaultChanged := opts.Default && originalDefault != alias
+	configChanged := added || defaultChanged
 	if opts.Trust && !opts.Hook {
 		return errors.New("-trust requires -hook")
 	}
 
+	var cakePath string
 	if opts.Hook {
-		cakePath, err := m.resolveCake(cfg.CakeBinary)
+		cakePath, err = m.resolveCake(cfg.CakeBinary)
 		if err != nil {
 			return err
+		}
+		if _, err := m.lookPath()("python3"); err != nil {
+			return fmt.Errorf("python3 not found: %w; the interaction hook needs it on PATH", err)
 		}
 		report, err := m.checkProjectTrust(projectRoot, cakePath)
 		if err != nil {
@@ -179,29 +184,53 @@ func (m ProjectManager) Add(opts AddOptions) error {
 		if opts.DryRun && !safe {
 			fmt.Fprintf(m.out(), "Project trust state is %s (%s); a real run without -trust would stop here.\n", report.Data.State, trustDetail(report))
 		}
-		if err := m.installInteractionHook(projectRoot, opts.DryRun); err != nil {
-			return err
-		}
-		if !opts.DryRun {
-			if err := m.trustProject(projectRoot, cakePath); err != nil {
-				return err
-			}
-		}
 	}
 
-	switch {
-	case opts.DryRun && configChanged:
-		fmt.Fprintf(m.out(), "Would add project %q: %s\n", alias, projectRoot)
-	case opts.DryRun:
-		fmt.Fprintf(m.out(), "Project %q is already configured: %s\n", alias, projectRoot)
-	case configChanged:
+	configWritten := false
+	if configChanged && !opts.DryRun {
 		if err := backupConfig(m.Paths.ConfigPath); err != nil {
 			return err
 		}
 		if err := writeConfig(m.Paths.ConfigPath, cfg); err != nil {
 			return err
 		}
+		configWritten = true
+	}
+
+	var snapshot *hookFilesSnapshot
+	if opts.Hook {
+		if !opts.DryRun {
+			snapshot, err = snapshotHookFiles(projectRoot)
+			if err != nil {
+				return m.rollbackAdd(configWritten, nil, err)
+			}
+		}
+		if err := m.installInteractionHook(projectRoot, opts.DryRun); err != nil {
+			return m.rollbackAdd(configWritten, snapshot, err)
+		}
+		if !opts.DryRun {
+			if err := m.trustProject(projectRoot, cakePath); err != nil {
+				return m.rollbackAdd(configWritten, snapshot, err)
+			}
+		}
+	}
+
+	switch {
+	case opts.DryRun && added:
+		fmt.Fprintf(m.out(), "Would add project %q: %s\n", alias, projectRoot)
+		if defaultChanged {
+			fmt.Fprintf(m.out(), "Would set default project to %q\n", alias)
+		}
+	case opts.DryRun && defaultChanged:
+		fmt.Fprintf(m.out(), "Would set default project to %q\n", alias)
+	case opts.DryRun:
+		fmt.Fprintf(m.out(), "Project %q is already configured: %s\n", alias, projectRoot)
+	case added:
 		fmt.Fprintf(m.out(), "Added project %q: %s\n", alias, projectRoot)
+		fmt.Fprintf(m.out(), "Default project: %s\n", cfg.DefaultProject)
+	case defaultChanged:
+		fmt.Fprintf(m.out(), "Set default project %q: %s\n", alias, projectRoot)
+		fmt.Fprintf(m.out(), "Default project: %s\n", cfg.DefaultProject)
 	default:
 		fmt.Fprintf(m.out(), "Project %q is already configured: %s\n", alias, projectRoot)
 	}
@@ -209,11 +238,25 @@ func (m ProjectManager) Add(opts AddOptions) error {
 		fmt.Fprintln(m.out(), "Dry run: no files or configuration changed.")
 		return nil
 	}
-	if configChanged {
-		fmt.Fprintf(m.out(), "Default project: %s\n", cfg.DefaultProject)
+	if added {
 		fmt.Fprintln(m.out(), "Restart the bridge to apply the configuration: cake-bot service restart")
 	}
+	if defaultChanged {
+		fmt.Fprintln(m.out(), "The configuration default changed; the running bridge keeps its current project. Use /switch to change it now.")
+	}
 	return nil
+}
+
+func (m ProjectManager) rollbackAdd(configWritten bool, snapshot *hookFilesSnapshot, cause error) error {
+	if err := restoreHookFiles(snapshot); err != nil {
+		cause = fmt.Errorf("%w; restore hook files: %v", cause, err)
+	}
+	if configWritten {
+		if err := os.Rename(m.Paths.ConfigPath+".bak", m.Paths.ConfigPath); err != nil {
+			cause = fmt.Errorf("%w; restore configuration backup %s: %v", cause, m.Paths.ConfigPath+".bak", err)
+		}
+	}
+	return cause
 }
 
 // Remove retires one project while the service is stopped, then restarts a
@@ -253,6 +296,15 @@ func (m ProjectManager) Remove(opts RemoveOptions) error {
 	if err != nil {
 		return err
 	}
+	stateData, stateExists, err := state.Peek(cfg.StatePath)
+	if err != nil {
+		return err
+	}
+	if stateExists {
+		if work := stateData.ProjectWork(alias); work != "" {
+			return fmt.Errorf("project %q still has %s; use /stop %s in Telegram before removing it", alias, work, alias)
+		}
+	}
 	service := m.service()
 	installed := service.Installed()
 	running := false
@@ -282,8 +334,11 @@ func (m ProjectManager) Remove(opts RemoveOptions) error {
 	stateChanged := false
 	stateBackup := ""
 	restoreState := func() error {
-		if !stateChanged || stateBackup == "" {
+		if stateBackup == "" {
 			return nil
+		}
+		if !stateChanged {
+			return removeIfExists(stateBackup)
 		}
 		return os.Rename(stateBackup, cfg.StatePath)
 	}
@@ -411,6 +466,19 @@ func (m ProjectManager) resolveCake(candidate string) (string, error) {
 		return "", fmt.Errorf("cake executable %q not found: %w", candidate, err)
 	}
 	return filepath.Abs(path)
+}
+
+func validateProjectAlias(alias string) error {
+	if !projectAliasPattern.MatchString(alias) {
+		return fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
+	}
+	if strings.EqualFold(alias, "all") {
+		return fmt.Errorf("project alias %q is reserved; /stop all and /resume all use it", alias)
+	}
+	if strings.HasPrefix(alias, "-") {
+		return fmt.Errorf("project alias %q must not start with -", alias)
+	}
+	return nil
 }
 
 func canonicalProjectDir(path string) (string, error) {

@@ -18,11 +18,12 @@ failed-task recovery state, and pending delivery are never pruned.
 
 Removing a configured project retires its saved path, lane, session, topic
 binding, reply routing, burst receipts, queued and failed replies, and default
-selection, but only when the lane has no active, queued, compacting, or
-retained failed work. `cake-bot project remove` performs this while the service
-is stopped; a manual config edit lets the next start retire idle state. A
-project whose configured path changes is rejected instead of silently resuming
-the old conversation in the new directory.
+selection, but only when the lane and any legacy queue have no active, queued,
+compacting, or retained failed work. `cake-bot project remove` checks that work
+before stopping the service, performs the retirement while it is stopped, and
+restarts a service that was running; a manual config edit lets the next start
+retire idle state. A project whose configured path changes is rejected instead
+of silently resuming the old conversation in the new directory.
 
 Inbound documents and photos live under `attachments/` beside `state_path`,
 with a `0700` directory and `0600` files. Startup removes unreferenced regular

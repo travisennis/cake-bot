@@ -1054,6 +1054,15 @@ func TestServiceRefusesMalformedEnvironmentFile(t *testing.T) {
 	}
 }
 
+func TestResolveProjectsRejectsReservedAliases(t *testing.T) {
+	for _, alias := range []string{"all", "ALL", "-notes"} {
+		_, _, err := resolveProjects(Options{Projects: []Project{{Alias: alias, Path: t.TempDir()}}}, Deps{})
+		if err == nil {
+			t.Fatalf("resolveProjects accepted %q", alias)
+		}
+	}
+}
+
 func TestSanitizeAlias(t *testing.T) {
 	for input, want := range map[string]string{
 		"cake-repl":  "cake-repl",

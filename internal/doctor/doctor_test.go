@@ -29,9 +29,10 @@ func (f *fakeCommands) Run(name string, args ...string) ([]byte, error) {
 }
 
 type fakeDirCommands struct {
-	status string
-	err    error
-	calls  []string
+	status        string
+	invalidReason string
+	err           error
+	calls         []string
 }
 
 func (f *fakeDirCommands) RunDir(dir, name string, args ...string) ([]byte, error) {
@@ -43,7 +44,7 @@ func (f *fakeDirCommands) RunDir(dir, name string, args ...string) ([]byte, erro
 	if status == "" {
 		status = "not_required"
 	}
-	return []byte(fmt.Sprintf(`{"data":{"state":%q,"changes":[{"change":"modified","path":".cake/hooks/telegram.md"}]}}`, status)), nil
+	return []byte(fmt.Sprintf(`{"data":{"state":%q,"invalid_reason":%q,"changes":[{"change":"modified","path":".cake/hooks/telegram.md"}]}}`, status, f.invalidReason)), nil
 }
 
 type fixture struct {
@@ -56,7 +57,9 @@ type fixture struct {
 	lookErrors  map[string]error
 	envToken    string
 	network     bool
+	runHooks    bool
 	getMe       func(context.Context, string) (telegram.BotInfo, error)
+	runHook     func(context.Context, string, []string, []byte, string, ...string) ([]byte, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -145,7 +148,9 @@ func (f *fixture) options() Options {
 		DirCommands: f.dirCommands,
 		UID:         501,
 		Network:     f.network,
+		RunHooks:    f.runHooks,
 		GetMe:       f.getMe,
+		RunHook:     f.runHook,
 	}
 }
 
@@ -401,6 +406,21 @@ func TestProjectTrustChecks(t *testing.T) {
 	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "modified: .cake/hooks/telegram.md") {
 		t.Fatalf("changed check = %+v, found %t", check, ok)
 	}
+
+	f = newFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.projectDir, ".cake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.dirCommands.status = "invalid"
+	f.dirCommands.invalidReason = "trust record is a symlink"
+	report = f.report()
+	check, ok = findCheck(report, "trust:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "trust record is a symlink") {
+		t.Fatalf("invalid check = %+v, found %t", check, ok)
+	}
+	if !report.Failed() {
+		t.Fatal("invalid trust record did not fail doctor")
+	}
 }
 
 func TestInteractionHookChecks(t *testing.T) {
@@ -420,7 +440,7 @@ func TestInteractionHookChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	registered := `{"version":1,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py"}]}]}}`
+	registered := `{"version":1,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py","fail_closed":true}]}]}}`
 
 	f := newFixture(t)
 	writeHook(t, f, registered)
@@ -484,6 +504,217 @@ func TestInteractionHookChecks(t *testing.T) {
 	check, ok = findCheck(report, "hook:cake")
 	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "parse hooks.json") {
 		t.Fatalf("malformed hooks check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":2,"hooks":{}}`)
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "unsupported hooks.json version 2") {
+		t.Fatalf("unsupported version check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":1,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py"}]}]}}`)
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, "fail_closed is not set") {
+		t.Fatalf("missing fail_closed check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":1,"hooks":null}`)
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "hooks must be an object") {
+		t.Fatalf("null hooks check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":1,"hooks":{"Bogus":[]}}`)
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "not a supported hook event") {
+		t.Fatalf("unknown event check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":1}`)
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "missing hooks") {
+		t.Fatalf("missing hooks check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, registered)
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".cake", "hooks", "telegram.md"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "telegram.md is empty") {
+		t.Fatalf("empty markdown check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	hookDir := filepath.Join(f.projectDir, ".cake", "hooks")
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hookDir, "interaction_context.py"), []byte("#!/usr/bin/env python3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "telegram.md is missing") {
+		t.Fatalf("partial unregistered check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("partial unregistered hook must not fail doctor")
+	}
+
+	f = newFixture(t)
+	writeHook(t, f, `{"version":1,"hooks":{}}`)
+	local := filepath.Join(f.projectDir, ".cake", "hooks.local.json")
+	if err := os.WriteFile(local, []byte(registered), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.dirCommands.status = "trusted"
+	report = f.report()
+	check, ok = findCheck(report, "hook:cake")
+	if !ok || check.Status != StatusOK || !strings.Contains(check.Detail, "hooks.local.json") {
+		t.Fatalf("local hook check = %+v, found %t", check, ok)
+	}
+}
+
+func TestRunHooksOptIn(t *testing.T) {
+	const registered = `{"version":1,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"python3 .cake/hooks/interaction_context.py","fail_closed":true}]}]}}`
+	f := newFixture(t)
+	hookDir := filepath.Join(f.projectDir, ".cake", "hooks")
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hookDir, "interaction_context.py"), []byte("#!/usr/bin/env python3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hookDir, "telegram.md"), []byte("telegram\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".cake", "hooks.json"), []byte(registered), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.dirCommands.status = "trusted"
+	f.runHooks = true
+	resolvedProject, err := filepath.EvalSymlinks(f.projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	f.runHook = func(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+		calls++
+		if dir != resolvedProject || name != "/resolved/python3" || len(args) != 1 || args[0] != ".cake/hooks/interaction_context.py" {
+			t.Fatalf("hook command = %s %q in %s", name, args, dir)
+		}
+		if !strings.Contains(strings.Join(env, "\n"), "CAKE_INTERACTION_CHANNEL=telegram") {
+			t.Fatalf("hook env = %v", env)
+		}
+		if !strings.Contains(string(stdin), "UserPromptSubmit") {
+			t.Fatalf("hook stdin = %s", stdin)
+		}
+		return []byte(`{"additional_context":"remote"}`), nil
+	}
+	report := f.report()
+	check, ok := findCheck(report, "hook run:cake")
+	if !ok || check.Status != StatusOK || calls != 1 {
+		t.Fatalf("hook run check = %+v, found %t, calls %d", check, ok, calls)
+	}
+	if report.Failed() {
+		t.Fatalf("successful hook run failed doctor: %+v", report.Checks)
+	}
+
+	f2 := newFixture(t)
+	f2.runHooks = true
+	f2.runHook = func(context.Context, string, []string, []byte, string, ...string) ([]byte, error) {
+		return []byte("not json"), nil
+	}
+	if err := os.MkdirAll(filepath.Join(f2.projectDir, ".cake", "hooks"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f2.projectDir, ".cake", "hooks", "interaction_context.py"), []byte("#!/usr/bin/env python3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f2.projectDir, ".cake", "hooks", "telegram.md"), []byte("telegram\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f2.projectDir, ".cake", "hooks.json"), []byte(registered), 0644); err != nil {
+		t.Fatal(err)
+	}
+	report = f2.report()
+	check, ok = findCheck(report, "hook run:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "not JSON") {
+		t.Fatalf("invalid hook output check = %+v, found %t", check, ok)
+	}
+	if !report.Failed() {
+		t.Fatal("invalid hook output did not fail doctor")
+	}
+}
+
+func TestStateProjectChecks(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2,"sessions":{},"project_paths":{"gone":"/saved/gone"},"lanes":{"gone":{}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := f.report()
+	check, ok := findCheck(report, "state project:gone")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "retire") {
+		t.Fatalf("idle saved project check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("an idle retired project must not fail doctor")
+	}
+
+	f = newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2,"sessions":{},"project_paths":{"gone":"/saved/gone"},"lanes":{"gone":{"pending":[{"chat_id":1,"project":"gone","prompt":"waiting"}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "state project:gone")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "1 queued message") {
+		t.Fatalf("busy saved project check = %+v, found %t", check, ok)
+	}
+	if !report.Failed() {
+		t.Fatal("a busy retired project must fail doctor")
+	}
+
+	f = newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2,"sessions":{},"outbox":[{"chat_id":42,"project":"gone","text":"stale"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "state project:gone")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "retire") {
+		t.Fatalf("delivery-only saved project check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2,"sessions":{},"project_paths":{"cake":"/different"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "state project:cake")
+	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "differs from configured") {
+		t.Fatalf("moved saved project check = %+v, found %t", check, ok)
+	}
+
+	f = newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":2,"sessions":{},"default_lane":"gone"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report = f.report()
+	check, ok = findCheck(report, "state default")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "no longer configured") {
+		t.Fatalf("saved default check = %+v, found %t", check, ok)
 	}
 }
 
