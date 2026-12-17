@@ -96,9 +96,13 @@ The bridge itself does not use this file. `TELEGRAM_BOT_TOKEN` and
 `CAKE_INTERACTION_CHANNEL` placed there are removed from cake's child
 environment. The bot token stays in `bot-token` (or the token source you pass).
 `cake-bot -check` reports the environment file path and variable count without
-printing values. The generated service uses the path of the installed
-executable, so rerun `cake-bot service install` after moving the binary or its
-configuration.
+printing values. Each `cake serve` owner receives this environment when it
+starts, and Cake fixes its configuration, model, hooks, and working directory
+for the owner's lifetime; restart the service after changing the env file or
+Cake settings. Graceful service stops retire resident owners; the next start
+resumes saved sessions with fresh owners. The generated service uses the path
+of the installed executable, so rerun `cake-bot service install` after moving
+the binary or its configuration.
 
 If `service install` reports that the service did not stay loaded, read the
 service log before retrying. For setup and diagnostics, see

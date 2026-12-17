@@ -38,7 +38,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		DefaultProject: "alpha",
 		CakeBinary:     "/opt/cake",
 		StatePath:      "/tmp/state.json",
-		Lanes:          config.Lanes{MaxConcurrent: 3, MaxPendingPerProject: 7, Coalesce: false},
+		Lanes:          config.Lanes{MaxConcurrent: 3, MaxPendingPerProject: 7, MaxResidentOwners: 5, Coalesce: false},
 		Routing:        config.Routing{Topics: "off", Reply: false, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
 		Telegram:       config.Telegram{Format: "html"},
@@ -54,6 +54,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		"lanes:\n" +
 		"  max_concurrent: 3\n" +
 		"  max_pending_per_project: 7\n" +
+		"  max_resident_owners: 5\n" +
 		"  coalesce: false\n" +
 		"routing:\n  topics: off\n" +
 		"  reply: false\n" +

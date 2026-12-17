@@ -12,17 +12,35 @@ over the cap gets a queue-full reply and is not queued. `/status` shows the
 current project first, then the other projects, with a short next-prompt
 preview; `/queue` is an alias. While a turn is active, Telegram shows a typing
 action refreshed every few seconds, and `/status` adds `working` with the
-elapsed time and the last observed tool name. Live progress stays in memory and
+elapsed time, the last observed tool name, and `compacting context (~N tokens
+before) for Xs` while Cake is compacting. Live progress stays in memory and
 stops at completion, failure, cancellation, or shutdown; it is not restored
 after a restart. Every non-empty assistant message cake streams is delivered as
 its own reply as the turn runs; the final `task_complete` text is not sent again
 when it matches the last delivered message.
 
+Each lane keeps one long-lived `cake serve --stdio` owner, started or resumed
+lazily from the lane's saved session UUID on the first task. The owner is reused
+across turns in that directory and can return to idle without exiting. It is
+retired after 10 minutes idle, when `lanes.max_resident_owners` (default `4`,
+and never below `max_concurrent`) requires evicting an idle lane, after `/new`,
+or on bridge shutdown. When the executable exits before a ready frame without a
+serve handshake (for example, an older Cake without the `serve` subcommand), the
+bridge falls back to one-shot `cake --output-format stream-json` runs and
+remembers the fallback. A ready frame that is rejected, a context mismatch, or a
+fatal serve error does not fall back. A ready owner reports its session ID
+immediately, so the lane saves it before the prompt runs; an owner startup,
+prompt rejection, or task failure is never retried automatically. `/stop` sends
+an interrupt to the active task and waits for `task_complete` and `idle` (up to
+three seconds, then it retires the owner) without killing a clean owner.
+
 While a lane is busy, consecutive task messages coalesce when the lane frees
 up. The turn receives numbered parts in arrival order plus the instruction that
 later messages override earlier ones on conflict. A burst is one full-context
 cake turn, not one turn per message. `/new` is a barrier: it waits separately
-and splits a burst. Each accepted source gets a thumbs-up reaction or a threaded
+and splits a burst, then retires the lane's serve owner before saving the
+cleared session so the next task starts a fresh conversation; it never resets
+an owner in process. Each accepted source gets a thumbs-up reaction or a threaded
 text receipt if reactions are unavailable. The bridge edits one queue update per
 burst. If another project occupies the available slot, the update names it and
 offers **Withdraw**. **Details** shows the saved session and scheduler capacity.

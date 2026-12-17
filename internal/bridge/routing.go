@@ -75,7 +75,7 @@ func (b *Bridge) assistantFeedback(job state.Job, text string, buttons [][]state
 }
 
 // routeInput resolves tasks and project controls before either can mutate a lane.
-func (b *Bridge) routeInput(u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments []string) {
+func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments []string) {
 	m := u.Message
 	topic := b.topicProject(m.MessageThreadID)
 	var candidates []string
@@ -137,7 +137,7 @@ func (b *Bridge) routeInput(u telegram.Update, d *state.Data, s *scheduler, comm
 		b.topicDirectory(m, d, s)
 		return
 	}
-	b.applyInput(m, u.UpdateID, d, s, command, target, text, attachments)
+	b.applyInput(ctx, m, u.UpdateID, d, s, command, target, text, attachments)
 }
 
 func laneSnapshot(l *state.Lane) string {
@@ -202,6 +202,6 @@ func (b *Bridge) chooseDestination(ctx context.Context, cq *telegram.CallbackQue
 		b.answerCallback(ctx, cq.ID, "Work changed.")
 		return
 	}
-	b.applyInput(m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments)
+	b.applyInput(ctx, m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments)
 	b.answerCallback(ctx, cq.ID, "Selected "+name+".")
 }

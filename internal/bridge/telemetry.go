@@ -186,3 +186,33 @@ func formatTokens(n uint64) string {
 	text = strings.TrimSuffix(text, ".0")
 	return text + "k"
 }
+
+func (b *Bridge) logCompactions(project string, compactions []runner.CompactionSummary) {
+	for i, c := range compactions {
+		b.Logger.Printf("compaction for project %s: index=%d status=%s trigger=%s before=%d after=%d duration_ms=%d retained=%d retired=%d basis=%s failure_class=%s cached_tokens=%d input_tokens=%d output_tokens=%d reasoning_tokens=%d total_tokens=%d summary_ms=%d model=%s model_config=%s reason=%q",
+			project, i, c.Status, c.Trigger, c.BeforeTokens, c.AfterTokens, c.DurationMS,
+			c.RetainedCount, c.RetiredCount, c.Basis, c.FailureClass,
+			c.CachedTokens, c.InputTokens, c.OutputTokens, c.ReasoningTokens, c.TotalTokens,
+			c.SummaryTimeMS, c.Model, c.ModelConfig, c.Reason)
+	}
+}
+
+func compactionNotice(compactions []runner.CompactionSummary) string {
+	var lines []string
+	for _, c := range compactions {
+		switch c.Status {
+		case "committed":
+			line := "Context compacted"
+			if c.BeforeTokens > 0 || c.AfterTokens > 0 {
+				line += fmt.Sprintf(": ~%s → ~%s tokens", formatTokens(c.BeforeTokens), formatTokens(c.AfterTokens))
+			}
+			if c.DurationMS > 0 {
+				line += " in " + formatDurationMS(c.DurationMS)
+			}
+			lines = append(lines, line+".")
+		case "failed":
+			lines = append(lines, "Context compaction failed; the task continued.")
+		}
+	}
+	return strings.Join(lines, "\n")
+}

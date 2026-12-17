@@ -9,6 +9,7 @@
   "lanes": {
     "max_concurrent": 1,
     "max_pending_per_project": 20,
+    "max_resident_owners": 4,
     "coalesce": true
   },
   "routing": {

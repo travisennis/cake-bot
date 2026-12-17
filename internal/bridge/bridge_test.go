@@ -199,7 +199,9 @@ func (f *fakeTelegram) SendChatAction(ctx context.Context, chatID, threadID int6
 
 type runCall struct {
 	ctx             context.Context
+	req             runner.Request
 	dir, id, prompt string
+	events          runner.Events
 	session         func(string) error
 	message         func(string) error
 	tool            func(string) error
@@ -208,12 +210,15 @@ type runCall struct {
 	cleaned         chan struct{}
 }
 type fakeRunner struct {
-	calls       chan *runCall
-	cleanupGate <-chan struct{}
+	calls        chan *runCall
+	cleanupGate  <-chan struct{}
+	retireCalls  chan string
+	shutdownDone chan struct{}
+	shutdownOnce sync.Once
 }
 
-func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession, onMessage, onTool func(string) error) runner.Result {
-	c := &runCall{ctx: ctx, dir: dir, id: id, prompt: prompt, session: onSession, message: onMessage, tool: onTool, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
+func (f *fakeRunner) Run(ctx context.Context, req runner.Request, events runner.Events) runner.Result {
+	c := &runCall{ctx: ctx, req: req, dir: req.Dir, id: req.SessionID, prompt: req.Prompt, events: events, session: events.OnSession, message: events.OnAssistant, tool: events.OnTool, finish: make(chan runner.Result, 1), canceled: make(chan struct{}), cleaned: make(chan struct{})}
 	f.calls <- c
 	defer close(c.cleaned)
 	select {
@@ -224,8 +229,27 @@ func (f *fakeRunner) Run(ctx context.Context, dir, id, prompt string, onSession,
 		if f.cleanupGate != nil {
 			<-f.cleanupGate
 		}
-		return runner.Result{SessionID: id, Err: ctx.Err()}
+		return runner.Result{SessionID: req.SessionID, Err: ctx.Err()}
 	}
+}
+
+func (f *fakeRunner) Retire(ctx context.Context, lane string) error {
+	if f.retireCalls == nil {
+		return nil
+	}
+	select {
+	case f.retireCalls <- lane:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *fakeRunner) Shutdown(ctx context.Context) error {
+	if f.shutdownDone != nil {
+		f.shutdownOnce.Do(func() { close(f.shutdownDone) })
+	}
+	return nil
 }
 
 type harness struct {
@@ -894,7 +918,7 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 			}
 			svc := Bridge{Store: &state.Store{Data: *d}, Config: config.Config{Routing: tc.routing, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
 			data := &svc.Store.Data
-			svc.routeInput(telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text, nil)
+			svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text, nil)
 			if tc.project == "" {
 				if len(data.Choices) != 1 {
 					t.Fatal("missing destination choice")

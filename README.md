@@ -2,7 +2,7 @@
 
 A personal Telegram front end for the [cake CLI](https://github.com/travisennis/cake). Send a task from your phone, let cake work in a configured directory on your computer, and continue the conversation by replying.
 
-The bridge runs one cake process per turn in each project lane, resumes the saved session for follow-ups, and coalesces a queued burst into one turn. Cake keeps its configured model, tools, sandbox, project instructions, and skills; the bridge never overrides model, profile, or reasoning settings.
+The bridge keeps one long-lived `cake serve` owner per project lane (falling back to one-shot `cake` runs for builds without `serve`), resumes the saved session for follow-ups, and coalesces a queued burst into one turn. Idle owners retire after 10 minutes or when the resident bound is reached. Cake keeps its configured model, tools, sandbox, project instructions, and skills; the bridge never overrides model, profile, or reasoning settings.
 
 **Who this is for:** one owner in a private Telegram chat.
 Documents and photos are supported as prompt inputs. Groups, voice/audio/video,
@@ -119,6 +119,7 @@ destination choices keep their files.
 | --- | --- | --- |
 | `lanes.max_concurrent` | `1` | Total concurrent cake turns |
 | `lanes.max_pending_per_project` | `20` | Messages that may wait per lane |
+| `lanes.max_resident_owners` | `4` | Resident serve owners; at least `max_concurrent`; idle owners expire after 10 minutes |
 | `lanes.coalesce` | `true` | Run a queued burst as one full-context turn |
 | `routing.reply` | `true` | Route a reply to the project of the message it answers |
 | `routing.prefix` | `true` | Let a leading alias route one message |
@@ -132,7 +133,7 @@ Project aliases must be unique ignoring case, and each must resolve to a distinc
 
 Compaction is Cake's in-run responsibility. cake-bot never runs `cake-compact`, has no compaction settings, and never reads or writes Cake session files. Enable native compaction in Cake's settings (`[compaction] enabled = true`); it is off by default in Cake 0.2.0, the minimum Cake release with the native compaction lifecycle events. Adaptive scheduling needs a newer Cake build; opt out explicitly with `[compaction] enabled = false` in Cake's settings.
 
-An older `config.json` with a top-level `"compaction"` object still loads: the bridge ignores the object with a warning on stderr and continues to use Cake's settings. Compaction runs inside the cake task, so `/stop` cancels it with the task and a no-op or failure never fails the turn. See [docs/compaction.md](docs/compaction.md).
+Compaction runs inside the cake task: `/status` shows `compacting context` progress, and after a turn the bridge adds a short plain notice for committed or failed checkpoints without ever forwarding the generated summary. `/stop` interrupts the task and waits for Cake to close it; a no-op or failure never fails the turn. An older `config.json` with a top-level `"compaction"` object still loads: the bridge ignores the object with a warning on stderr and continues to use Cake's settings. See [docs/compaction.md](docs/compaction.md).
 
 ## Background service
 

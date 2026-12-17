@@ -290,7 +290,7 @@ func TestAttachmentReferencesFollowChoicesAndCoalescing(t *testing.T) {
 	svc := Bridge{Store: &state.Store{Data: *data}, Config: config.Config{Routing: config.Routing{Reply: true, Prefix: true}, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
 	d := &svc.Store.Data
 	m := &telegram.Message{MessageID: 1, Text: "task", MessageThreadID: 5}
-	svc.routeInput(telegram.Update{Message: m, UpdateID: 1}, d, &scheduler{names: []string{"a", "b"}}, "", "", "task", []string{"/tmp/attachment"})
+	svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, d, &scheduler{names: []string{"a", "b"}}, "", "", "task", []string{"/tmp/attachment"})
 	if len(d.Choices) != 1 {
 		t.Fatalf("choices = %+v", d.Choices)
 	}

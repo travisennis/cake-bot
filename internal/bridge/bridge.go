@@ -49,7 +49,12 @@ var primaryCommands = []telegram.BotCommand{
 }
 
 type Runner interface {
-	Run(context.Context, string, string, string, func(string) error, func(string) error, func(string) error) runner.Result
+	Run(context.Context, runner.Request, runner.Events) runner.Result
+}
+
+type ownerRuntime interface {
+	Retire(context.Context, string) error
+	Shutdown(context.Context) error
 }
 type Bridge struct {
 	Config   config.Config
@@ -74,6 +79,16 @@ type sessionRequest struct {
 	id   string
 	ack  chan error
 }
+type ownerEvent struct {
+	lane string
+	info runner.Owner
+	ack  chan error
+}
+type compactionEvent struct {
+	lane     string
+	progress runner.CompactionProgress
+	ack      chan error
+}
 type messageEvent struct {
 	lane string
 	text string
@@ -85,17 +100,20 @@ type toolEvent struct {
 	ack  chan error
 }
 type jobRun struct {
-	lane         string
-	job          state.Job
-	ctx          context.Context
-	cancel       context.CancelFunc
-	typingCancel context.CancelFunc
-	startedAt    time.Time
-	lastTool     string
-	canceling    bool
-	interrupted  bool
-	streamed     bool
-	lastText     string
+	lane             string
+	job              state.Job
+	ctx              context.Context
+	cancel           context.CancelFunc
+	typingCancel     context.CancelFunc
+	startedAt        time.Time
+	lastTool         string
+	compacting       bool
+	compactionStart  time.Time
+	compactionBefore uint64
+	canceling        bool
+	interrupted      bool
+	streamed         bool
+	lastText         string
 }
 type jobResult struct {
 	lane   string
@@ -185,8 +203,10 @@ func (b *Bridge) Run(ctx context.Context) error {
 	go b.poll(workCtx, d.Offset, batches, pollErrors)
 	results := make(chan jobResult)
 	sessions := make(chan sessionRequest)
+	owners := make(chan ownerEvent)
 	messages := make(chan messageEvent)
 	tools := make(chan toolEvent)
+	compactions := make(chan compactionEvent)
 	deliveries := make(chan deliveryResult, 1)
 	sending, stopping := false, false
 	defer func() {
@@ -201,6 +221,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 			<-deliveries
 		}
 		s.typing.Wait()
+		if manager, ok := b.Runner.(ownerRuntime); ok {
+			if err := manager.Shutdown(context.Background()); err != nil {
+				b.Logger.Printf("cake runtime shutdown failed: %v", err)
+			}
+		}
 	}()
 	done := ctx.Done()
 	for {
@@ -210,7 +235,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			s.interrupt()
 		}
 		if !stopping {
-			if err := b.schedule(workCtx, d, s, sessions, messages, tools, results); err != nil {
+			if err := b.schedule(workCtx, d, s, sessions, owners, messages, tools, compactions, results); err != nil {
 				return err
 			}
 		}
@@ -282,6 +307,46 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+		case ev := <-owners:
+			if s.running[ev.lane] == nil {
+				ev.ack <- fmt.Errorf("owner update for inactive lane %q", ev.lane)
+				continue
+			}
+			if stopping {
+				ev.ack <- nil
+				continue
+			}
+			if ev.info.SessionID != "" {
+				d.Sessions[ev.lane] = ev.info.SessionID
+			}
+			if err := b.Store.Save(); err != nil {
+				ev.ack <- err
+				return err
+			}
+			b.Logger.Printf("cake serve ready for project %s: session=%s resumed=%t protocol=%s/%d features=%s", ev.lane, ev.info.SessionID, ev.info.Resumed, ev.info.Protocol, ev.info.Version, strings.Join(ev.info.Features, ","))
+			ev.ack <- nil
+		case ev := <-compactions:
+			run := s.running[ev.lane]
+			if run == nil {
+				ev.ack <- fmt.Errorf("compaction event for inactive lane %q", ev.lane)
+				continue
+			}
+			if stopping || run.canceling || run.interrupted {
+				ev.ack <- nil
+				continue
+			}
+			if ev.progress.Active {
+				if !run.compacting || ev.progress.Status == "started" {
+					run.compactionStart = time.Now()
+					run.compactionBefore = ev.progress.BeforeTokens
+				}
+				run.compacting = true
+			} else {
+				run.compacting = false
+				run.compactionStart = time.Time{}
+				run.compactionBefore = 0
+			}
+			ev.ack <- nil
 		case ev := <-tools:
 			run := s.running[ev.lane]
 			if run == nil {
@@ -329,6 +394,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if lane == nil || lane.Active == nil {
 				return fmt.Errorf("runner completed without an active job in lane %q", got.lane)
 			}
+			job := *lane.Active
+			run.compacting = false
+			run.compactionStart = time.Time{}
+			run.compactionBefore = 0
+			b.logCompactions(job.Project, got.result.Compactions)
 			if !run.canceling && got.result.Err != nil && (run.interrupted || stopping || ctx.Err() != nil) {
 				// Leave the active job in place so restart recovery reports it as
 				// interrupted. The job itself is never replayed.
@@ -337,7 +407,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 				}
 				break
 			}
-			job := *lane.Active
 			mismatch := got.result.ContextMismatch()
 			if mismatch {
 				delete(d.Sessions, job.Project)
@@ -405,6 +474,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 					} else {
 						text += "\n\n" + telemetry
 					}
+				}
+				if notice := compactionNotice(got.result.Compactions); notice != "" {
+					b.jobFeedback(job, notice, nil)
 				}
 			}
 			if text != "" {
@@ -487,9 +559,9 @@ func (r *jobRun) stopTyping() {
 // schedule processes queued /new barriers and starts ready prompt jobs. The
 // scheduler keeps at most one job per lane and at most the configured global
 // cap, choosing ready lanes round-robin.
-func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, messages chan<- messageEvent, tools chan<- toolEvent, results chan<- jobResult) error {
+func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, owners chan<- ownerEvent, messages chan<- messageEvent, tools chan<- toolEvent, compactions chan<- compactionEvent, results chan<- jobResult) error {
 	for {
-		if err := b.dispatchControl(d, s); err != nil {
+		if err := b.dispatchControl(ctx, d, s); err != nil {
 			return err
 		}
 		if len(s.running) >= b.Config.Lanes.MaxConcurrent {
@@ -517,7 +589,7 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 		dir := b.Config.Projects[name]
 		id := d.Sessions[name]
 		go func() {
-			result := b.Runner.Run(jobCtx, dir, id, job.Prompt, func(id string) error {
+			sendSession := func(id string) error {
 				req := sessionRequest{lane: name, id: id, ack: make(chan error, 1)}
 				select {
 				case sessions <- req:
@@ -530,7 +602,22 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 				case <-jobCtx.Done():
 					return jobCtx.Err()
 				}
-			}, func(text string) error {
+			}
+			sendOwner := func(info runner.Owner) error {
+				ev := ownerEvent{lane: name, info: info, ack: make(chan error, 1)}
+				select {
+				case owners <- ev:
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+				select {
+				case err := <-ev.ack:
+					return err
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+			}
+			sendMessage := func(text string) error {
 				ev := messageEvent{lane: name, text: text, ack: make(chan error, 1)}
 				select {
 				case messages <- ev:
@@ -543,7 +630,8 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 				case <-jobCtx.Done():
 					return jobCtx.Err()
 				}
-			}, func(tool string) error {
+			}
+			sendTool := func(tool string) error {
 				ev := toolEvent{lane: name, name: tool, ack: make(chan error, 1)}
 				select {
 				case tools <- ev:
@@ -556,6 +644,27 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 				case <-jobCtx.Done():
 					return jobCtx.Err()
 				}
+			}
+			sendCompaction := func(progress runner.CompactionProgress) error {
+				ev := compactionEvent{lane: name, progress: progress, ack: make(chan error, 1)}
+				select {
+				case compactions <- ev:
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+				select {
+				case err := <-ev.ack:
+					return err
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				}
+			}
+			result := b.Runner.Run(jobCtx, runner.Request{Lane: name, Dir: dir, SessionID: id, Prompt: job.Prompt}, runner.Events{
+				OnReady:      sendOwner,
+				OnSession:    sendSession,
+				OnAssistant:  sendMessage,
+				OnTool:       sendTool,
+				OnCompaction: sendCompaction,
 			})
 			results <- jobResult{lane: name, result: result}
 		}()
@@ -632,7 +741,7 @@ func jobMessageCount(job state.Job) int {
 
 // dispatchControl applies command barriers at the head of idle lanes. Commands
 // are never merged into task prompts or sent to cake.
-func (b *Bridge) dispatchControl(d *state.Data, s *scheduler) error {
+func (b *Bridge) dispatchControl(ctx context.Context, d *state.Data, s *scheduler) error {
 	for _, name := range s.names {
 		lane := d.Lanes[name]
 		if lane == nil {
@@ -642,6 +751,11 @@ func (b *Bridge) dispatchControl(d *state.Data, s *scheduler) error {
 			job := lane.Pending[0]
 			lane.Pending = lane.Pending[1:]
 			delete(d.Sessions, name)
+			if manager, ok := b.Runner.(ownerRuntime); ok {
+				if err := manager.Retire(ctx, name); err != nil {
+					b.Logger.Printf("could not retire cake serve owner for project %s: %v", name, err)
+				}
+			}
 			b.jobFeedback(job, "Started a fresh conversation.", nil)
 			if err := b.Store.Save(); err != nil {
 				return err
@@ -1163,7 +1277,7 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 				reply(attachmentErrorMessage(err))
 				return
 			}
-			b.routeInput(u, d, s, "", "", attachmentPrompt(file, m.Caption), []string{file})
+			b.routeInput(ctx, u, d, s, "", "", attachmentPrompt(file, m.Caption), []string{file})
 			return
 		}
 		if unsupported {
@@ -1199,14 +1313,14 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 			reply("Usage: " + command + " [name]")
 			return
 		}
-		b.routeInput(u, d, s, "/switch", fields[1], "", nil)
+		b.routeInput(ctx, u, d, s, "/switch", fields[1], "", nil)
 	case "/to":
 		if len(fields) < 3 {
 			reply("Usage: /to <project> <task>")
 			return
 		}
 		task := oneOffPrompt(text, fields)
-		b.routeInput(u, d, s, "", fields[1], task, nil)
+		b.routeInput(ctx, u, d, s, "", fields[1], task, nil)
 	case "/new", "/resume", "/continue", "/stop", "/cancel":
 		if len(fields) > 2 {
 			reply("Usage: " + command + " [project]")
@@ -1236,7 +1350,7 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 			}
 			return
 		}
-		b.routeInput(u, d, s, command, fieldArg(fields), "", nil)
+		b.routeInput(ctx, u, d, s, command, fieldArg(fields), "", nil)
 	case "/status", "/queue":
 		b.showStatus(m, d, s, topic)
 	case "/resend", "/retry":
@@ -1263,11 +1377,11 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 			reply("Unknown command. Use /help.")
 			return
 		}
-		b.routeInput(u, d, s, "", "", text, nil)
+		b.routeInput(ctx, u, d, s, "", "", text, nil)
 	}
 }
 
-func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string, attachments []string) {
+func (b *Bridge) applyInput(ctx context.Context, m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string, attachments []string) {
 	replyProject := func(text, project string) { b.respondToProject(m, text, project, nil) }
 	lane := d.Lanes[target]
 	switch command {
@@ -1283,6 +1397,11 @@ func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, 
 			return
 		}
 		if lane.Active == nil && len(lane.Pending) == 0 {
+			if manager, ok := b.Runner.(ownerRuntime); ok {
+				if err := manager.Retire(ctx, target); err != nil {
+					b.Logger.Printf("could not retire cake serve owner for project %s: %v", target, err)
+				}
+			}
 			delete(d.Sessions, target)
 			replyProject("Started a fresh conversation.", target)
 			return
@@ -1513,6 +1632,15 @@ func liveProgress(run *jobRun) string {
 	text := "running for " + formatElapsed(elapsed)
 	if run.lastTool != "" {
 		text += ", last tool: " + run.lastTool
+	}
+	if run.compacting {
+		text += ", compacting context"
+		if run.compactionBefore > 0 {
+			text += " (~" + formatTokens(run.compactionBefore) + " tokens before)"
+		}
+		if !run.compactionStart.IsZero() {
+			text += " for " + formatElapsed(time.Since(run.compactionStart))
+		}
 	}
 	return text
 }

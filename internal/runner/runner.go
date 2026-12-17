@@ -49,6 +49,7 @@ type Result struct {
 	PermissionDenials []string
 	Model             string
 	ModelConfig       string
+	Compactions       []CompactionSummary
 }
 
 type usageRecord struct {
@@ -85,10 +86,15 @@ const maxEvent = 64 << 20
 const maxStderr = 16 << 10
 const terminationGrace = 2 * time.Second
 
-type boundedBuffer struct{ data []byte }
+type boundedBuffer struct {
+	mu   sync.Mutex
+	data []byte
+}
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if remaining := maxStderr - len(b.data); remaining > 0 {
 		if len(p) > remaining {
 			p = p[:remaining]
@@ -98,12 +104,28 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.data)
+}
+
 // Run returns the final task result. Every non-empty assistant message is
 // passed to onAssistant as it arrives. Function call names are passed to
 // onTool; arguments and tool outputs are deliberately ignored. onSession runs
 // before any further event is read.
 func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSession, onAssistant, onTool func(string) error) Result {
-	result := Result{SessionID: sessionID, ExitCode: -1}
+	return r.RunEvents(ctx, Request{Dir: dir, SessionID: sessionID, Prompt: prompt}, Events{
+		OnSession:   onSession,
+		OnAssistant: onAssistant,
+		OnTool:      onTool,
+	})
+}
+
+// RunEvents runs one one-shot cake turn and reports synchronous lifecycle
+// callbacks. Request.Lane is ignored by the one-shot runner.
+func (r Runner) RunEvents(ctx context.Context, req Request, events Events) Result {
+	result := Result{SessionID: req.SessionID, ExitCode: -1}
 	if err := ctx.Err(); err != nil {
 		result.Canceled = true
 		result.Err = err
@@ -119,13 +141,13 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 			args = append(args, "--add-dir", dir)
 		}
 	}
-	if sessionID != "" {
-		args = append(args, "--resume", sessionID)
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
 	}
 	args = append(args, "-")
 	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Dir = req.Dir
+	cmd.Stdin = strings.NewReader(req.Prompt)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	baseEnv := r.Env
 	if baseEnv == nil {
@@ -183,130 +205,44 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 	go func() { _, _ = io.Copy(&stderr, stderrR); close(stderrDone) }()
 	parsed := make(chan Result, 1)
 	go func() {
-		out := Result{SessionID: sessionID}
-		complete := false
+		out := Result{SessionID: req.SessionID}
+		state := newStreamState(&out, events)
 		scanner := bufio.NewScanner(stdoutR)
 		scanner.Buffer(make([]byte, 64<<10), maxEvent)
 		for scanner.Scan() {
-			var event struct {
-				Type              string          `json:"type"`
-				SessionID         string          `json:"session_id"`
-				Subtype           string          `json:"subtype"`
-				IsError           bool            `json:"is_error"`
-				Result            string          `json:"result"`
-				Role              string          `json:"role"`
-				Name              string          `json:"name"`
-				Content           json.RawMessage `json:"content"`
-				Error             json.RawMessage `json:"error"`
-				DurationMS        uint64          `json:"duration_ms"`
-				TurnCount         uint32          `json:"turn_count"`
-				ToolCallCount     uint32          `json:"tool_call_count"`
-				Usage             usageRecord     `json:"usage"`
-				PermissionDenials []string        `json:"permission_denials"`
-				Model             string          `json:"model"`
-				ModelConfig       string          `json:"model_config"`
-			}
-			if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-				out.Err = fmt.Errorf("invalid cake stream: %w", err)
+			var frame wireFrame
+			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+				state.result.Err = fmt.Errorf("invalid cake stream: %w", err)
 				stop()
 				break
 			}
-			switch event.Type {
-			case "task_start":
-				if event.SessionID == "" {
-					out.Err = errors.New("cake task_start missing session_id")
-					stop()
-					break
-				}
-				out.SessionID = event.SessionID
-				out.Model = event.Model
-				out.ModelConfig = event.ModelConfig
-				if onSession != nil {
-					if err := onSession(event.SessionID); err != nil {
-						out.Err = fmt.Errorf("persist cake session: %w", err)
-						stop()
-					}
-				}
-			case "function_call":
-				if event.Name != "" && onTool != nil {
-					if err := onTool(event.Name); err != nil {
-						out.Err = fmt.Errorf("record cake tool call: %w", err)
-						stop()
-					}
-				}
-			case "message":
-				if event.Role != "assistant" {
-					break
-				}
-				// Reasoning events use an array for content. Decode this field
-				// only for assistant messages, whose content is plain text.
-				var content string
-				if len(event.Content) > 0 {
-					if err := json.Unmarshal(event.Content, &content); err != nil {
-						out.Err = fmt.Errorf("invalid cake assistant content: %w", err)
-						stop()
-						break
-					}
-				}
-				if strings.TrimSpace(content) != "" && onAssistant != nil {
-					if err := onAssistant(content); err != nil {
-						out.Err = fmt.Errorf("deliver cake message: %w", err)
-						stop()
-					}
-				}
-			case "task_complete":
-				if complete {
-					out.Err = errors.New("duplicate cake task_complete")
-					stop()
-					break
-				}
-				complete = true
-				if event.SessionID != "" {
-					out.SessionID = event.SessionID
-				}
-				out.Text = event.Result
-				out.DurationMS = event.DurationMS
-				out.TurnCount = event.TurnCount
-				out.ToolCallCount = event.ToolCallCount
-				out.Usage = Usage{
-					InputTokens:       event.Usage.InputTokens,
-					CachedInputTokens: event.Usage.InputTokensDetails.CachedTokens,
-					OutputTokens:      event.Usage.OutputTokens,
-					ReasoningTokens:   event.Usage.OutputTokensDetails.ReasoningTokens,
-					TotalTokens:       event.Usage.TotalTokens,
-				}
-				out.PermissionDenials = event.PermissionDenials
-				if event.IsError || event.Subtype != "success" {
-					detail := event.Result
-					if len(event.Error) > 0 && string(event.Error) != "null" {
-						var msg string
-						if json.Unmarshal(event.Error, &msg) == nil {
-							detail = msg
-						} else {
-							detail = string(event.Error)
-						}
-					}
-					out.Err = fmt.Errorf("cake task failed (%s): %s", event.Subtype, detail)
-				}
+			if err := state.handle(&frame, time.Now()); err != nil {
+				state.result.Err = err
+				stop()
+				break
 			}
-			if out.Err != nil {
+			if state.result.Err != nil {
 				stop()
 				break
 			}
 		}
-		if err := scanner.Err(); err != nil && out.Err == nil {
+		if err := scanner.Err(); err != nil && state.result.Err == nil {
 			if errors.Is(err, bufio.ErrTooLong) {
-				out.Err = fmt.Errorf("read cake stream: event exceeds %d MiB limit", maxEvent>>20)
+				state.result.Err = fmt.Errorf("read cake stream: event exceeds %d MiB limit", maxEvent>>20)
 			} else {
-				out.Err = fmt.Errorf("read cake stream: %w", err)
+				state.result.Err = fmt.Errorf("read cake stream: %w", err)
 			}
 			stop()
 		}
-		if !complete && out.Err == nil {
-			out.Err = errors.New("cake stream ended without task_complete")
+		if !state.complete && state.result.Err == nil {
+			state.result.Err = errors.New("cake stream ended without task_complete")
 			stop()
 		}
-		parsed <- out
+		if err := state.finish(time.Now()); err != nil && state.result.Err == nil {
+			state.result.Err = err
+			stop()
+		}
+		parsed <- state.takeResult()
 	}()
 	waitErr := cmd.Wait()
 	close(finished)
@@ -322,7 +258,7 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 	}
 	stderrR.Close()
 	<-stderrDone
-	result.Stderr = strings.TrimSpace(string(stderr.data))
+	result.Stderr = strings.TrimSpace(stderr.String())
 	if waitErr == nil {
 		result.ExitCode = 0
 	} else {

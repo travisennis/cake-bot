@@ -14,6 +14,8 @@ limit.
   stream-json output. Native compaction is disabled by default in that release.
 - Adaptive compaction scheduling is in newer Cake builds; upgrade Cake for
   threshold-based scheduling.
+- Cake builds without `cake serve` still work through one-shot fallback runs,
+  and both paths decode the same compaction lifecycle records.
 - Configure compaction in Cake's settings: set `[compaction] enabled = true` to
   turn it on, or `[compaction] enabled = false` to opt out explicitly. cake-bot
   passes no compaction flags and never overrides Cake's model, profile, or
@@ -21,18 +23,37 @@ limit.
 
 ## Behavior in the bridge
 
-- cake-bot decodes compaction lifecycle events forward-compatibly and ignores
-  them. Only assistant `message` records are delivered to Telegram, so a
-  generated summary never appears as a reply.
-- Compaction runs inside the same cake task as the turn. `/status` shows the
-  normal running task, never a separate summarizing phase; `/stop` and a lane
-  stop cancel the cake task, including any in-run compaction, and clear queued
-  follow-ups.
-- The next queued turn resumes the same session id after the compacted turn
-  completes. A compaction no-op is silent.
-- If the cake process exits or is interrupted during compaction, restart
-  recovery treats it like any interrupted active task: the lane is held, its
-  pending work is retained, and the task is never replayed.
+- cake-bot decodes `compaction_start`, `compaction`, and `compaction_end`
+  forward-compatibly in both the per-lane `cake serve` owner and the one-shot
+  fallback. Only assistant `message` records are delivered as replies; the
+  generated summary text and retained-tail payloads are never decoded into the
+  result, stored in state, logged, or sent to Telegram.
+- While Cake is compacting, `/status` adds live progress:
+  `compacting context (~120k tokens before) for 2s`. Progress is in-memory only
+  and is cleared when the lifecycle ends, the task finishes, the lane is
+  canceled, or the bridge stops.
+- After a non-canceled task, each committed checkpoint adds one line to a plain
+  Telegram notice, for example
+  `Context compacted: ~120k → ~24k tokens in 5s.` Repeated committed checkpoints
+  in one task produce one line each. A failed compaction adds
+  `Context compaction failed; the task continued.` No-op, no-fit, and
+  interrupted outcomes stay silent in Telegram.
+- The service log records bounded compaction diagnostics for every outcome:
+  status, trigger, before/after tokens, duration, retained and retired counts,
+  basis, failure class and reason, summary input/cached/output/reasoning/total
+  tokens, summary time, and model/model config. Chat notices omit trigger, basis,
+  token-usage breakdown, model, failure class, and reason.
+- Compaction runs inside the same cake task as the turn. `/stop` sends the serve
+  owner an interrupt with `keep_queue: false` and waits for its interrupted
+  `task_complete` and `idle` before force-killing the owner if it does not
+  settle within three seconds; queued follow-ups are cleared. The owner remains
+  reusable after a clean interrupt, and a later task resumes the same session.
+  `/new` retires the lane's owner before starting a fresh session.
+- A compaction no-op or failure never fails the turn. A recoverable mid-task
+  failure below the safety limit lets the task continue. If the cake process
+  exits or is interrupted during compaction, restart recovery treats it like
+  any interrupted active task: the lane is held, pending work is retained, and
+  the task is never replayed.
 
 ## Migration from wrapper settings
 
@@ -51,7 +72,8 @@ supported:
   nothing else uses it.
 - State files from older releases may carry `"compacting": true` on a lane.
   They still load; lane migration clears the flag, project removal ignores it,
-  and the bridge omits the field when saving.
+  and the bridge omits the field when saving. Live compaction progress is
+  reconstructed from the stream, not persisted.
 - The old `binary`, `threshold_percent`, `keep_tokens`, and `enabled` values are
   not migrated because Cake owns compaction policy. A compaction no-op or
   failure never fails a turn.

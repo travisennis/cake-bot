@@ -108,11 +108,14 @@ func TestLoadLaneDefaultsAndOverrides(t *testing.T) {
 		extra    string
 		max      int
 		pending  int
+		resident int
 		coalesce bool
 	}{
-		{"omitted", "}", 1, 20, true},
-		{"empty object", `,"lanes":{}}`, 1, 20, true},
-		{"explicit", `,"lanes":{"max_concurrent":3,"max_pending_per_project":5,"coalesce":false}}`, 3, 5, false},
+		{"omitted", "}", 1, 20, 4, true},
+		{"empty object", `,"lanes":{}}`, 1, 20, 4, true},
+		{"explicit", `,"lanes":{"max_concurrent":3,"max_pending_per_project":5,"coalesce":false}}`, 3, 5, 4, false},
+		{"resident follows concurrency above four", `,"lanes":{"max_concurrent":6}}`, 6, 20, 6, true},
+		{"explicit resident", `,"lanes":{"max_concurrent":3,"max_resident_owners":5,"max_pending_per_project":5}}`, 3, 5, 5, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(path, []byte(base+tc.extra), 0600); err != nil {
@@ -122,10 +125,22 @@ func TestLoadLaneDefaultsAndOverrides(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Lanes.MaxConcurrent != tc.max || c.Lanes.MaxPendingPerProject != tc.pending || c.Lanes.Coalesce != tc.coalesce {
-				t.Fatalf("lanes = %+v, want max=%d pending=%d coalesce=%t", c.Lanes, tc.max, tc.pending, tc.coalesce)
+			if c.Lanes.MaxConcurrent != tc.max || c.Lanes.MaxPendingPerProject != tc.pending || c.Lanes.MaxResidentOwners != tc.resident || c.Lanes.Coalesce != tc.coalesce {
+				t.Fatalf("lanes = %+v, want max=%d pending=%d resident=%d coalesce=%t", c.Lanes, tc.max, tc.pending, tc.resident, tc.coalesce)
 			}
 		})
+	}
+}
+
+func TestLoadRejectsResidentOwnersBelowConcurrency(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	doc := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q,"lanes":{"max_concurrent":3,"max_resident_owners":2}}`, dir, filepath.Join(dir, "state.json"))
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "max_resident_owners") {
+		t.Fatalf("error = %v, want max_resident_owners rejection", err)
 	}
 }
 
@@ -232,7 +247,7 @@ func TestExampleConfigLoadsWithDocumentedLaneAndRoutingDefaults(t *testing.T) {
 	if err := json.Unmarshal(raw["lanes"], &lanes); err != nil {
 		t.Fatalf("example lanes: %v", err)
 	}
-	wantLanes := Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true}
+	wantLanes := Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, MaxResidentOwners: 4, Coalesce: true}
 	if lanes != wantLanes {
 		t.Fatalf("example lanes = %+v, want %+v", lanes, wantLanes)
 	}

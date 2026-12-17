@@ -42,24 +42,41 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
-func TestRunIgnoresNativeCompactionEvents(t *testing.T) {
+func TestRunCapturesNativeCompactionWithoutDeliveringSummary(t *testing.T) {
 	r := fake(t, `printf '%s\n' \
  '{"type":"task_start","session_id":"current"}' \
- '{"type":"compaction_start","task_id":"current"}' \
- '{"type":"compaction","task_id":"current","summary":"compacted context"}' \
- '{"type":"compaction_end","task_id":"current"}' \
+ '{"type":"compaction_start","task_id":"current","checkpoint_id":"cp-1","trigger":"threshold","estimated_before_tokens":90000}' \
+ '{"type":"compaction","task_id":"current","checkpoint_id":"cp-1","summary":"compacted context"}' \
  '{"type":"message","role":"assistant","content":"after compaction"}' \
  '{"type":"task_complete","session_id":"current","subtype":"success","result":"after compaction"}'`)
 	var messages []string
-	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, func(text string) error {
-		messages = append(messages, text)
-		return nil
-	}, nil)
+	var progress []CompactionProgress
+	got := r.RunEvents(context.Background(), Request{Dir: t.TempDir(), Prompt: "hello"}, Events{
+		OnAssistant: func(text string) error {
+			messages = append(messages, text)
+			return nil
+		},
+		OnCompaction: func(p CompactionProgress) error {
+			progress = append(progress, p)
+			return nil
+		},
+	})
 	if got.Err != nil || got.Text != "after compaction" {
 		t.Fatalf("result = %+v", got)
 	}
 	if want := []string{"after compaction"}; !reflect.DeepEqual(messages, want) {
 		t.Fatalf("messages = %q, want %q", messages, want)
+	}
+	if len(got.Compactions) != 1 || got.Compactions[0].Status != "interrupted" || got.Compactions[0].BeforeTokens != 90000 || got.Compactions[0].Trigger != "threshold" {
+		t.Fatalf("compactions = %+v", got.Compactions)
+	}
+	if len(progress) != 2 || !progress[0].Active || progress[1].Active || progress[1].Status != "interrupted" {
+		t.Fatalf("progress = %+v", progress)
+	}
+	for _, text := range messages {
+		if strings.Contains(text, "compacted context") {
+			t.Fatal("compaction summary leaked into assistant messages")
+		}
 	}
 }
 

@@ -183,7 +183,7 @@ func Run(opts Options, deps Deps) error {
 		DefaultProject: defaultProject,
 		CakeBinary:     cakeBinary,
 		StatePath:      opts.Paths.StatePath,
-		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
+		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, MaxResidentOwners: 4, Coalesce: true},
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
 		Telegram:       config.Telegram{Format: "html"},

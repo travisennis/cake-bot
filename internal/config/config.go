@@ -45,6 +45,7 @@ type Routing struct {
 type Lanes struct {
 	MaxConcurrent        int  `json:"max_concurrent"`
 	MaxPendingPerProject int  `json:"max_pending_per_project"`
+	MaxResidentOwners    int  `json:"max_resident_owners"`
 	Coalesce             bool `json:"coalesce"`
 }
 
@@ -185,6 +186,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Lanes.MaxPendingPerProject < 1 {
 		return errors.New("lanes.max_pending_per_project must be at least 1")
+	}
+	if c.Lanes.MaxResidentOwners == 0 {
+		c.Lanes.MaxResidentOwners = c.Lanes.MaxConcurrent
+		if c.Lanes.MaxResidentOwners < 4 {
+			c.Lanes.MaxResidentOwners = 4
+		}
+	}
+	if c.Lanes.MaxResidentOwners < c.Lanes.MaxConcurrent {
+		return errors.New("lanes.max_resident_owners must be at least lanes.max_concurrent")
 	}
 	return nil
 }

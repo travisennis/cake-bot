@@ -35,12 +35,17 @@ symlink.
 
 Incoming update offsets and queued tasks are persisted together before polling
 acknowledges them. The active task is persisted before launch, and its session
-ID is saved when cake reports it. State records every project lane and its
-pending jobs. After a restart, an interrupted active task is reported, its lane
-is held, and its pending follow-ups are retained for `/resume` or `/stop`; the
-active task is **never automatically rerun**. If no active task was interrupted,
-pending lane work resumes. Already completed file changes remain. A hard kill of
-the bridge can leave its cake process alive; inspect local processes/work before
+ID is saved as soon as a serve owner reports ready and again on `task_start`
+when cake reports it. State records every project lane and its pending jobs.
+Resident serve owners are in memory only: graceful shutdown retires them after
+active task results settle, and a restart always starts fresh owners from the
+saved session IDs. A serve owner treats stdin EOF as shutdown, so an owner whose
+bridge pipe closes stops instead of continuing work. After a restart, an
+interrupted active task is reported, its lane is held, and its pending
+follow-ups are retained for `/resume` or `/stop`; the active task is **never
+automatically rerun**. If no active task was interrupted, pending lane work
+resumes. Already completed file changes remain. A hard kill of the bridge can
+leave a cake process briefly alive; inspect local processes/work before
 restarting work in that case. Graceful shutdown waits for process cleanup.
 
 Replies are split into individually persisted chunks of at most 4096 UTF-16
@@ -69,13 +74,15 @@ Telegram only retains unreceived updates for up to 24 hours. See the
 The adapter forwards every non-empty assistant `message` record from stream-json
 and does not forward reasoning or tool logs. Function-call records contribute
 only the tool name to live status; their arguments and outputs are never
-decoded, stored, logged, or sent. It uses final `task_complete` output for the
-turn outcome and does not repeat text that was already delivered as the last
-assistant message. Event size is capped at 64 MiB, so unusually large stream
-events (such as embedded images) stop the run with an error. Cake's execution
-failures are checked in its final event even when its process exits zero. No new
-approval mechanism is introduced: cake's existing tool and sandbox policies
-remain in effect.
+decoded, stored, logged, or sent. Compaction lifecycle records contribute bounded
+diagnostics to the service log and short turn notices; generated summary text
+and retained-tail payloads are never stored, logged, or forwarded. It uses final
+`task_complete` output for the turn outcome and does not repeat text that was
+already delivered as the last assistant message. Event size is capped at 64
+MiB, so unusually large stream events (such as embedded images) stop the run
+with an error. Cake's execution failures are checked in its final event even
+when its process exits zero. No new approval mechanism is introduced: cake's
+existing tool and sandbox policies remain in effect.
 
 For lane state and command behavior, see
 [conversation.md](conversation.md).

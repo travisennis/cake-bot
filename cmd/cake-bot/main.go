@@ -240,7 +240,10 @@ func runBridge() error {
 	}
 	defer store.Close()
 	baseEnv := envfile.Merge(os.Environ(), envEntries)
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv, AddDirs: []string{bridge.AttachmentsDir(cfg.StatePath)}}, EnvPath: envPath}
+	runtime := runner.NewRuntime(binary, baseEnv, []string{bridge.AttachmentsDir(cfg.StatePath)})
+	runtime.MaxResident = cfg.Lanes.MaxResidentOwners
+	runtime.Logf = log.Printf
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runtime, EnvPath: envPath}
 	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
 }
@@ -267,7 +270,7 @@ func printConfig(w io.Writer, path string, cfg config.Config) {
 	fmt.Fprintf(w, "cake_binary: %s\n", cfg.CakeBinary)
 	fmt.Fprintf(w, "environment_file: %s\n", filepath.Join(filepath.Dir(path), "env"))
 	fmt.Fprintf(w, "state_path: %s\n", cfg.StatePath)
-	fmt.Fprintf(w, "lanes:\n  max_concurrent: %d\n  max_pending_per_project: %d\n  coalesce: %t\n", cfg.Lanes.MaxConcurrent, cfg.Lanes.MaxPendingPerProject, cfg.Lanes.Coalesce)
+	fmt.Fprintf(w, "lanes:\n  max_concurrent: %d\n  max_pending_per_project: %d\n  max_resident_owners: %d\n  coalesce: %t\n", cfg.Lanes.MaxConcurrent, cfg.Lanes.MaxPendingPerProject, cfg.Lanes.MaxResidentOwners, cfg.Lanes.Coalesce)
 	fmt.Fprintf(w, "routing:\n  topics: %s\n  reply: %t\n  prefix: %t\n", cfg.Routing.Topics, cfg.Routing.Reply, cfg.Routing.Prefix)
 	fmt.Fprintf(w, "telegram:\n  format: %s\n", cfg.Telegram.Format)
 	fmt.Fprintf(w, "telemetry:\n  footer: %t\n", cfg.Telemetry.Footer)
