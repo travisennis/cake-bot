@@ -341,7 +341,6 @@ func TestRemoveProjectRefusesUnfinishedWork(t *testing.T) {
 		want string
 	}{
 		{"active", &Lane{Active: &Job{}}, "active task"},
-		{"compacting", &Lane{Compacting: true}, "running compaction"},
 		{"pending", &Lane{Pending: []Job{{}, {}}}, "2 queued message(s)"},
 		{"failed", &Lane{Failed: &FailedJob{}}, "failed task"},
 	} {
@@ -359,6 +358,42 @@ func TestRemoveProjectRefusesUnfinishedWork(t *testing.T) {
 				t.Fatal("state changed despite refusal")
 			}
 		})
+	}
+}
+
+func TestLegacyCompactingFlagLoadsAndMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{"schema_version":2,"project_paths":{"p":"/saved/p"},"sessions":{"p":"s"},"lanes":{"p":{"compacting":true}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open failed on legacy compacting state: %v", err)
+	}
+	if !s.Data.Lanes["p"].Compacting {
+		t.Fatal("legacy compacting flag was not decoded")
+	}
+	if err := MigrateLanes(&s.Data, []string{"p"}, "p"); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if s.Data.Lanes["p"].Compacting {
+		t.Fatal("MigrateLanes did not clear legacy compacting flag")
+	}
+	if err := s.Save(); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(contents), `"compacting"`) {
+		t.Fatalf("legacy compacting field persisted: %s", contents)
 	}
 }
 

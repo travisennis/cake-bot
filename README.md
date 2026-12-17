@@ -13,7 +13,7 @@ and online to work.
 
 ## Build and run
 
-Requires macOS or Linux, a configured `cake` executable, and a Telegram bot token. Context compaction additionally requires [`cake-compact`](https://github.com/travisennis/cake-compact). Go 1.25+ is needed only to build from source.
+Requires macOS or Linux, a configured `cake` executable, and a Telegram bot token. Context compaction is Cake's in-run responsibility; native compaction requires Cake 0.2.0 or newer. Go 1.25+ is needed only to build from source.
 
 Homebrew:
 
@@ -36,7 +36,7 @@ just hooks
 just build
 ```
 
-The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests use fake cake and cake-compact processes and local HTTP fixtures; they do not contact Telegram or run models. `just ci` runs formatting, Python hook tests, race tests, vet, build, and the version check.
+The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests use fake cake processes and local HTTP fixtures; they do not contact Telegram or run models. `just ci` runs formatting, Python hook tests, race tests, vet, build, and the version check.
 
 | Command | Purpose |
 | --- | --- |
@@ -130,18 +130,9 @@ Project aliases must be unique ignoring case, and each must resolve to a distinc
 
 ## Context compaction
 
-Optional and disabled by default. After a clean turn with a session id, the bridge can run `cake-compact`, which appends one checkpoint in place and keeps the session id for the next turn:
+Compaction is Cake's in-run responsibility. cake-bot never runs `cake-compact`, has no compaction settings, and never reads or writes Cake session files. Enable native compaction in Cake's settings (`[compaction] enabled = true`); it is off by default in Cake 0.2.0, the minimum Cake release with the native compaction lifecycle events. Adaptive scheduling needs a newer Cake build; opt out explicitly with `[compaction] enabled = false` in Cake's settings.
 
-```json
-"compaction": {
-  "enabled": true,
-  "binary": "cake-compact",
-  "threshold_percent": 80,
-  "keep_tokens": 20000
-}
-```
-
-A no-op is silent; a failure warns and leaves the conversation unchanged. `/status` shows `summarizing context` while it runs, and `/stop` cancels it. The compactor uses cake's normal model and configuration, never a bridge override. See [docs/compaction.md](docs/compaction.md).
+An older `config.json` with a top-level `"compaction"` object still loads: the bridge ignores the object with a warning on stderr and continues to use Cake's settings. Compaction runs inside the cake task, so `/stop` cancels it with the task and a no-op or failure never fails the turn. See [docs/compaction.md](docs/compaction.md).
 
 ## Background service
 
@@ -174,7 +165,7 @@ Every cake child receives `CAKE_INTERACTION_CHANNEL=telegram`. A project can opt
 | --- | --- |
 | [First-time setup](docs/local-setup.md) | Bot creation, setup flags, paths, diagnostics, troubleshooting |
 | [Conversations](docs/conversation.md) | Lanes, routing, private topics, queue behavior, failures |
-| [Compaction](docs/compaction.md) | Triggering, serialization, failure handling, configuration |
+| [Compaction](docs/compaction.md) | Cake-native compaction, stream behavior, migration from wrapper settings |
 | [Background service](docs/service.md) | launchd/systemd, sleep, logs, service environment |
 | [Recovery](docs/recovery.md) | State schema, outbox, restart behavior, delivery guarantees |
 | [Migration](docs/migration-cake-telegram.md) | Upgrading a `cake-telegram` installation |

@@ -126,7 +126,7 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 		}
 		count := len(lane.Pending)
 		if lane.Failed != nil && cq.Data == actionKey(s, lane, name, "retry") {
-			if lane.Active != nil || lane.Compacting {
+			if lane.Active != nil {
 				b.answerCallback(ctx, cq.ID, "Wait for the active work to finish before retrying.")
 				return true
 			}

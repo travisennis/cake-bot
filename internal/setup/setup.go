@@ -101,10 +101,11 @@ func Run(opts Options, deps Deps) error {
 	}
 	configExists := fileExists(opts.Paths.ConfigPath)
 	if configExists && !opts.Force {
-		cfg, err := config.Load(opts.Paths.ConfigPath)
+		cfg, warnings, err := config.LoadWithWarnings(opts.Paths.ConfigPath)
 		if err != nil {
 			return fmt.Errorf("existing configuration is invalid: %w", err)
 		}
+		config.WriteWarnings(deps.Out, warnings)
 		fmt.Fprintf(deps.Out, "Configuration already exists: %s\n", opts.Paths.ConfigPath)
 		fmt.Fprintf(deps.Out, "Owner %d, %d project(s), default %s\n", cfg.OwnerID, len(cfg.Projects), cfg.DefaultProject)
 		if strings.TrimSpace(opts.CakeBinary) != "" {
@@ -122,11 +123,6 @@ func Run(opts Options, deps Deps) error {
 		}
 		if _, err := resolveCakeBinary(cfg.CakeBinary, deps); err != nil {
 			return fmt.Errorf("existing configuration is not runnable: %w; rerun with -cake /path/to/cake", err)
-		}
-		if cfg.Compaction.Enabled {
-			if _, err := resolveExecutable("cake-compact", cfg.Compaction.Binary, "install cake-compact or disable compaction", deps); err != nil {
-				return fmt.Errorf("existing configuration cannot compact: %w", err)
-			}
 		}
 		if err := ensureEnvFile(opts.Paths.EnvPath(), deps.Out); err != nil {
 			return err
@@ -191,7 +187,6 @@ func Run(opts Options, deps Deps) error {
 		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
 		Telegram:       config.Telegram{Format: "html"},
-		Compaction:     config.Compaction{Enabled: false, Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000},
 	}
 	if err := writeFileAtomic(opts.Paths.TokenPath, []byte(token), 0600); err != nil {
 		return fmt.Errorf("write bot token: %w", err)
@@ -387,7 +382,7 @@ func printNext(out io.Writer, cfg config.Config, paths Paths, service bool) {
 }
 
 const envTemplate = `# cake-bot service environment
-# Loaded into cake and cake-compact; not into the bridge or its bot token.
+# Loaded into cake; not into the bridge or its bot token.
 # Keep this file at mode 0600. Add one KEY=VALUE per line.
 # Example:
 # OPENCODE_ZEN_API_TOKEN=...

@@ -42,7 +42,6 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		Routing:        config.Routing{Topics: "off", Reply: false, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
 		Telegram:       config.Telegram{Format: "html"},
-		Compaction:     config.Compaction{Enabled: true, Binary: "/opt/cake-compact", ThresholdPercent: 75, KeepTokens: 20000},
 	})
 	want := "config: /tmp/config.json\n" +
 		"projects:\n" +
@@ -60,12 +59,7 @@ func TestPrintConfigOmitsSecretsAndSortsProjects(t *testing.T) {
 		"  reply: false\n" +
 		"  prefix: true\n" +
 		"telegram:\n  format: html\n" +
-		"telemetry:\n  footer: true\n" +
-		"compaction:\n" +
-		"  enabled: true\n" +
-		"  binary: /opt/cake-compact\n" +
-		"  threshold_percent: 75\n" +
-		"  keep_tokens: 20000\n"
+		"telemetry:\n  footer: true\n"
 	if got := out.String(); got != want {
 		t.Fatalf("output = %q, want %q", got, want)
 	}

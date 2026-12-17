@@ -350,7 +350,7 @@ func writeLegacyEnvironment(path string, entries []string) error {
 	}
 	var b strings.Builder
 	b.WriteString("# Imported from the cake-telegram service environment\n")
-	b.WriteString("# Loaded into cake and cake-compact. Keep this file at mode 0600.\n")
+	b.WriteString("# Loaded into cake. Keep this file at mode 0600.\n")
 	for _, entry := range entries {
 		b.WriteString(entry)
 		b.WriteByte('\n')

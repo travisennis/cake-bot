@@ -42,6 +42,27 @@ func TestRun(t *testing.T) {
 		t.Fatalf("messages=%q want %q", messages, want)
 	}
 }
+func TestRunIgnoresNativeCompactionEvents(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"current"}' \
+ '{"type":"compaction_start","task_id":"current"}' \
+ '{"type":"compaction","task_id":"current","summary":"compacted context"}' \
+ '{"type":"compaction_end","task_id":"current"}' \
+ '{"type":"message","role":"assistant","content":"after compaction"}' \
+ '{"type":"task_complete","session_id":"current","subtype":"success","result":"after compaction"}'`)
+	var messages []string
+	got := r.Run(context.Background(), t.TempDir(), "", "hello", nil, func(text string) error {
+		messages = append(messages, text)
+		return nil
+	}, nil)
+	if got.Err != nil || got.Text != "after compaction" {
+		t.Fatalf("result = %+v", got)
+	}
+	if want := []string{"after compaction"}; !reflect.DeepEqual(messages, want) {
+		t.Fatalf("messages = %q, want %q", messages, want)
+	}
+}
+
 func TestRunPassesAttachmentReadDirectory(t *testing.T) {
 	r := fake(t, `test "$#" = 5 || exit 10
  test "$1 $2 $3 $4 $5" = '--output-format stream-json --add-dir /state/attachments -' || exit 11

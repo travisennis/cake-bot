@@ -1,6 +1,6 @@
 ---
-status: accepted
-date: 2026-10-30
+status: superseded by ADR-006
+date: 2026-12-17
 decision-makers: Travis Ennis
 ---
 # Run post-turn compaction through cake-compact
@@ -91,3 +91,7 @@ append itself is atomic, so the session is either compacted or unchanged.
 Revisit this decision when core-native compaction lands and `cake sessions
 compact` or an equivalent pre-request path is available. At that point the
 bridge can drop the external subprocess and rely on cake's own trigger.
+
+## Supersession
+
+Superseded by [ADR-006](006-use-cake-native-compaction-instead-of-cake-compact.md).

@@ -21,11 +21,5 @@
   },
   "telegram": {
     "format": "html"
-  },
-  "compaction": {
-    "enabled": false,
-    "binary": "cake-compact",
-    "threshold_percent": 80,
-    "keep_tokens": 20000
   }
 }

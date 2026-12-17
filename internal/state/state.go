@@ -61,13 +61,15 @@ type TurnSummary struct {
 }
 
 type Lane struct {
-	PauseID    int64        `json:"pause_update_id,omitempty"`
-	Pending    []Job        `json:"pending,omitempty"`
-	Active     *Job         `json:"active,omitempty"`
-	LastTurn   *TurnSummary `json:"last_turn,omitempty"`
-	Failed     *FailedJob   `json:"failed,omitempty"`
-	Compacting bool         `json:"compacting,omitempty"`
-	Held       bool         `json:"held,omitempty"`
+	PauseID  int64        `json:"pause_update_id,omitempty"`
+	Pending  []Job        `json:"pending,omitempty"`
+	Active   *Job         `json:"active,omitempty"`
+	LastTurn *TurnSummary `json:"last_turn,omitempty"`
+	Failed   *FailedJob   `json:"failed,omitempty"`
+	// Compacting is legacy state written by releases that ran cake-compact;
+	// MigrateLanes clears it.
+	Compacting bool `json:"compacting,omitempty"`
+	Held       bool `json:"held,omitempty"`
 }
 
 type Button struct {
@@ -431,9 +433,7 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 			}
 			lane.Active = &job
 		}
-		if lane.Compacting && lane.Active == nil {
-			return fmt.Errorf("lane %q is compacting without an active job", name)
-		}
+		lane.Compacting = false
 	}
 	return nil
 }
@@ -517,8 +517,6 @@ func (d *Data) ProjectWork(name string) string {
 		switch {
 		case lane.Active != nil:
 			return "an active task"
-		case lane.Compacting:
-			return "a running compaction"
 		case len(lane.Pending) > 0:
 			return fmt.Sprintf("%d queued message(s)", len(lane.Pending))
 		case lane.Failed != nil:

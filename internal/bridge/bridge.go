@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/travisennis/cake-bot/internal/compact"
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/state"
@@ -52,19 +51,14 @@ var primaryCommands = []telegram.BotCommand{
 type Runner interface {
 	Run(context.Context, string, string, string, func(string) error, func(string) error, func(string) error) runner.Result
 }
-type Compactor interface {
-	Compact(context.Context, compact.Options) compact.Result
-}
 type Bridge struct {
-	Config    config.Config
-	Store     *state.Store
-	Telegram  Telegram
-	Runner    Runner
-	Compactor Compactor
-	Env       []string
-	EnvPath   string
-	Logger    *log.Logger
-	topicBot  string
+	Config   config.Config
+	Store    *state.Store
+	Telegram Telegram
+	Runner   Runner
+	EnvPath  string
+	Logger   *log.Logger
+	topicBot string
 
 	typingInterval    time.Duration
 	topicRetry        func(int) time.Duration
@@ -103,18 +97,9 @@ type jobRun struct {
 	streamed     bool
 	lastText     string
 }
-type compactionRun struct {
-	lane      string
-	cancel    context.CancelFunc
-	canceling bool
-}
 type jobResult struct {
 	lane   string
 	result runner.Result
-}
-type compactionResult struct {
-	lane   string
-	result compact.Result
 }
 type deliveryResult struct {
 	messages []telegram.Message
@@ -126,22 +111,18 @@ type stopAllConfirmation struct {
 }
 
 type scheduler struct {
-	running    map[string]*jobRun
-	compacting map[string]*compactionRun
-	names      []string
-	next       int
-	stopAll    *stopAllConfirmation
-	epoch      string
-	typing     sync.WaitGroup
+	running map[string]*jobRun
+	names   []string
+	next    int
+	stopAll *stopAllConfirmation
+	epoch   string
+	typing  sync.WaitGroup
 }
 
 // Run owns all state mutations. Network and cake workers communicate through channels.
 func (b *Bridge) Run(ctx context.Context) error {
 	if b.Logger == nil {
 		b.Logger = log.Default()
-	}
-	if b.Config.Compaction.Enabled && b.Compactor == nil {
-		return errors.New("compaction is enabled but no compactor is configured")
 	}
 	if b.Config.Lanes.MaxConcurrent < 1 {
 		b.Config.Lanes.MaxConcurrent = 1
@@ -170,7 +151,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s := &scheduler{running: make(map[string]*jobRun), compacting: make(map[string]*compactionRun), names: names, epoch: epoch}
+	s := &scheduler{running: make(map[string]*jobRun), names: names, epoch: epoch}
 	if d.PendingDelivery != nil {
 		d.FailedReplies = append(d.FailedReplies, *d.PendingDelivery)
 		d.PendingDelivery = nil
@@ -184,7 +165,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 		}
 		job := *lane.Active
 		lane.Active = nil
-		lane.Compacting = false
 		lane.Held = true
 		if len(job.UpdateIDs) > 0 {
 			lane.PauseID = job.UpdateIDs[0]
@@ -204,7 +184,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 	pollErrors := make(chan error, 1)
 	go b.poll(workCtx, d.Offset, batches, pollErrors)
 	results := make(chan jobResult)
-	compactions := make(chan compactionResult)
 	sessions := make(chan sessionRequest)
 	messages := make(chan messageEvent)
 	tools := make(chan toolEvent)
@@ -215,14 +194,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 		for _, run := range s.running {
 			run.cancel()
 		}
-		for _, comp := range s.compacting {
-			comp.cancel()
-		}
 		for i := 0; i < len(s.running); i++ {
 			<-results
-		}
-		for i := 0; i < len(s.compacting); i++ {
-			<-compactions
 		}
 		if sending {
 			<-deliveries
@@ -255,7 +228,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				deliveries <- deliveryResult{messages: messages, err: err}
 			}()
 		}
-		if stopping && len(s.running) == 0 && len(s.compacting) == 0 {
+		if stopping && len(s.running) == 0 {
 			return nil
 		}
 		select {
@@ -445,53 +418,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 					b.jobFeedback(job, text, buttons)
 				}
 			}
-			shouldCompact := !stopping && !held && !run.canceling && got.result.Err == nil && b.Config.Compaction.Enabled && sessionID != ""
-			if shouldCompact {
-				// Keep the active job and its context alive until the compactor
-				// settles. The lane cannot start another job while compacting.
-				lane.Compacting = true
-				if err := b.Store.Save(); err != nil {
-					run.cancel()
-					return err
-				}
-				opts := compact.Options{
-					Bin:              b.Config.Compaction.Binary,
-					Cwd:              b.Config.Projects[job.Project],
-					SessionID:        sessionID,
-					CakeBin:          b.Config.CakeBinary,
-					ThresholdPercent: b.Config.Compaction.ThresholdPercent,
-					KeepTokens:       b.Config.Compaction.KeepTokens,
-					DebugLog:         b.Logger.Writer(),
-					Env:              b.Env,
-				}
-				comp := &compactionRun{lane: got.lane, cancel: run.cancel}
-				s.compacting[got.lane] = comp
-				go func() { compactions <- compactionResult{lane: got.lane, result: b.Compactor.Compact(run.ctx, opts)} }()
-			} else {
-				lane.Active = nil
-				lane.Compacting = false
-				run.cancel()
-				if err := b.Store.Save(); err != nil {
-					return err
-				}
-			}
-		case got := <-compactions:
-			comp := s.compacting[got.lane]
-			if comp == nil {
-				return fmt.Errorf("compactor completed for inactive lane %q", got.lane)
-			}
-			delete(s.compacting, got.lane)
-			lane := d.Lanes[got.lane]
-			if lane == nil || lane.Active == nil {
-				return fmt.Errorf("compactor completed without an active job in lane %q", got.lane)
-			}
-			job := *lane.Active
-			if text := b.compactionNotice(d.Sessions[job.Project], got.result); text != "" {
-				b.jobFeedback(job, text, nil)
-			}
 			lane.Active = nil
-			lane.Compacting = false
-			comp.cancel()
+			run.cancel()
 			if err := b.Store.Save(); err != nil {
 				return err
 			}
@@ -710,7 +638,7 @@ func (b *Bridge) dispatchControl(d *state.Data, s *scheduler) error {
 		if lane == nil {
 			continue
 		}
-		for lane.Active == nil && !lane.Compacting && !lane.Held && len(lane.Pending) > 0 && lane.Pending[0].Kind == state.JobNew {
+		for lane.Active == nil && !lane.Held && len(lane.Pending) > 0 && lane.Pending[0].Kind == state.JobNew {
 			job := lane.Pending[0]
 			lane.Pending = lane.Pending[1:]
 			delete(d.Sessions, name)
@@ -728,10 +656,6 @@ func (s *scheduler) interrupt() {
 		run.interrupted = true
 		run.cancel()
 	}
-	for _, comp := range s.compacting {
-		comp.canceling = true
-		comp.cancel()
-	}
 }
 
 func (s *scheduler) nextReady(d *state.Data) (string, bool) {
@@ -740,10 +664,10 @@ func (s *scheduler) nextReady(d *state.Data) (string, bool) {
 		idx := (s.next + offset) % len(names)
 		name := names[idx]
 		lane := d.Lanes[name]
-		if lane == nil || lane.Held || lane.Active != nil || lane.Compacting {
+		if lane == nil || lane.Held || lane.Active != nil {
 			continue
 		}
-		if s.running[name] != nil || s.compacting[name] != nil {
+		if s.running[name] != nil {
 			continue
 		}
 		if len(lane.Pending) == 0 || lane.Pending[0].Kind != "" {
@@ -1056,13 +980,12 @@ func stopAllSignature(d *state.Data, s *scheduler) string {
 	for _, name := range s.names {
 		lane := d.Lanes[name]
 		_, running := s.running[name]
-		_, compacting := s.compacting[name]
-		fmt.Fprintf(h, "name=%q;running=%t;compacting=%t;", name, running, compacting)
+		fmt.Fprintf(h, "name=%q;running=%t;", name, running)
 		if lane == nil {
 			h.Write([]byte("lane=nil;"))
 			continue
 		}
-		fmt.Fprintf(h, "held=%t;lane_compacting=%t;active=%+v;pending=%+v;", lane.Held, lane.Compacting, lane.Active, lane.Pending)
+		fmt.Fprintf(h, "held=%t;active=%+v;pending=%+v;", lane.Held, lane.Active, lane.Pending)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -1224,42 +1147,6 @@ func fieldArg(fields []string) string {
 	return ""
 }
 
-// compactionNotice turns one compactor result into a user-facing line. A no-op
-// is silent; failures leave the conversation unchanged and never alter the
-// turn's outcome.
-func (b *Bridge) compactionNotice(sessionID string, res compact.Result) string {
-	if res.Canceled {
-		b.Logger.Printf("context compaction canceled for session %s", sessionID)
-		return ""
-	}
-	if res.Err != nil {
-		b.Logger.Printf("context compaction failed for session %s: %v", sessionID, res.Err)
-		return "Context compaction failed; the conversation is unchanged."
-	}
-	if res.ExitCode != 0 {
-		b.Logger.Printf("context compaction failed for session %s (exit %d): %s", sessionID, res.ExitCode, res.Stderr)
-		return "Context compaction failed; the conversation is unchanged."
-	}
-	doc := res.Document
-	if doc == nil {
-		b.Logger.Printf("context compaction returned no document for session %s", sessionID)
-		return "Context compaction failed; the conversation is unchanged."
-	}
-	if !doc.Compacted {
-		b.Logger.Printf("context compaction skipped for session %s: %s", sessionID, doc.Reason)
-		return ""
-	}
-	if !doc.InPlace || doc.SessionID != sessionID || (doc.SourceSessionID != "" && doc.SourceSessionID != sessionID) {
-		b.Logger.Printf("context compaction result did not match session %s (in_place=%v source=%s result=%s)", sessionID, doc.InPlace, doc.SourceSessionID, doc.SessionID)
-		return "Context compaction was not applied; the conversation is unchanged."
-	}
-	b.Logger.Printf("context compacted: session=%s before=%d after=%d checkpoint=%s", sessionID, doc.BeforeTokens, doc.AfterTokens, doc.CheckpointID)
-	if doc.BeforeTokens <= 0 && doc.AfterTokens <= 0 {
-		return "Context compacted."
-	}
-	return fmt.Sprintf("Context compacted: ~%d → ~%d estimated tokens.", doc.BeforeTokens, doc.AfterTokens)
-}
-
 func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler) {
 	m := u.Message
 	text := strings.TrimSpace(m.Text)
@@ -1395,7 +1282,7 @@ func (b *Bridge) applyInput(m *telegram.Message, updateID int64, d *state.Data, 
 			replyProject("Paused after a failed task. Use /resume "+target+" to resume its pending messages or /stop "+target+" to reset it.", target)
 			return
 		}
-		if lane.Active == nil && !lane.Compacting && len(lane.Pending) == 0 {
+		if lane.Active == nil && len(lane.Pending) == 0 {
 			delete(d.Sessions, target)
 			replyProject("Started a fresh conversation.", target)
 			return
@@ -1652,10 +1539,8 @@ func laneStatus(lane *state.Lane) string {
 	if lane == nil {
 		return "unavailable"
 	}
-	parts := make([]string, 0, 3)
-	if lane.Compacting {
-		parts = append(parts, "summarizing context")
-	} else if lane.Active != nil {
+	parts := make([]string, 0, 2)
+	if lane.Active != nil {
 		parts = append(parts, "working")
 	}
 	if lane.Held {
@@ -1686,11 +1571,6 @@ func (b *Bridge) cancelLane(d *state.Data, s *scheduler, name string) bool {
 	if run := s.running[name]; run != nil {
 		run.canceling = true
 		run.cancel()
-		active = true
-	}
-	if comp := s.compacting[name]; comp != nil {
-		comp.canceling = true
-		comp.cancel()
 		active = true
 	}
 	lane := d.Lanes[name]

@@ -18,7 +18,6 @@ type Config struct {
 	DefaultProject string            `json:"default_project"`
 	CakeBinary     string            `json:"cake_binary"`
 	StatePath      string            `json:"state_path"`
-	Compaction     Compaction        `json:"compaction"`
 	Lanes          Lanes             `json:"lanes"`
 	Routing        Routing           `json:"routing"`
 	Telemetry      Telemetry         `json:"telemetry"`
@@ -49,15 +48,17 @@ type Lanes struct {
 	Coalesce             bool `json:"coalesce"`
 }
 
-// Compaction configures the optional post-turn cake-compact invocation.
-type Compaction struct {
-	Enabled          bool   `json:"enabled"`
-	Binary           string `json:"binary"`
-	ThresholdPercent int    `json:"threshold_percent"`
-	KeepTokens       int    `json:"keep_tokens"`
+// Load reads and validates a configuration, discarding legacy-key warnings.
+// Callers that present diagnostics should use LoadWithWarnings.
+func Load(path string) (Config, error) {
+	c, _, err := LoadWithWarnings(path)
+	return c, err
 }
 
-func Load(path string) (Config, error) {
+// LoadWithWarnings reads and validates a configuration and returns warnings
+// for ignored legacy keys. It accepts and ignores a top-level "compaction"
+// object from releases that ran cake-compact.
+func LoadWithWarnings(path string) (Config, []string, error) {
 	c := Config{
 		Lanes:     Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 		Routing:   Routing{Reply: true, Prefix: true},
@@ -66,21 +67,42 @@ func Load(path string) (Config, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return c, err
+		return c, nil, err
 	}
 	defer f.Close()
+	var legacy struct {
+		Config
+		Compaction json.RawMessage `json:"compaction"`
+	}
+	legacy.Config = c
 	d := json.NewDecoder(io.LimitReader(f, 1<<20))
 	d.DisallowUnknownFields()
-	if err = d.Decode(&c); err != nil {
-		return c, fmt.Errorf("configuration: %w", err)
+	if err = d.Decode(&legacy); err != nil {
+		return c, nil, fmt.Errorf("configuration: %w", err)
 	}
 	if err = d.Decode(new(any)); err != io.EOF {
-		return c, errors.New("configuration must contain exactly one JSON object")
+		return c, nil, errors.New("configuration must contain exactly one JSON object")
+	}
+	c = legacy.Config
+	var warnings []string
+	if len(legacy.Compaction) > 0 {
+		warnings = append(warnings, legacyCompactionWarning(path))
 	}
 	if err = c.Validate(); err != nil {
-		return c, err
+		return c, warnings, err
 	}
-	return c, nil
+	return c, warnings, nil
+}
+
+// WriteWarnings writes configuration warnings to w, one per line.
+func WriteWarnings(w io.Writer, warnings []string) {
+	for _, warning := range warnings {
+		fmt.Fprintf(w, "cake-bot: warning: %s\n", warning)
+	}
+}
+
+func legacyCompactionWarning(path string) string {
+	return fmt.Sprintf("ignoring \"compaction\" settings in config %q; cake-bot no longer runs cake-compact. Configure native compaction in Cake's settings, and set [compaction] enabled = false there to disable it.", path)
 }
 
 // Validate applies defaults in place and rejects configurations the bridge
@@ -157,18 +179,6 @@ func (c *Config) Validate() error {
 	}
 	if !filepath.IsAbs(c.StatePath) {
 		return errors.New("state_path must be absolute")
-	}
-	if c.Compaction.Binary == "" {
-		c.Compaction.Binary = "cake-compact"
-	}
-	if c.Compaction.ThresholdPercent == 0 {
-		c.Compaction.ThresholdPercent = 80
-	}
-	if c.Compaction.ThresholdPercent < 1 || c.Compaction.ThresholdPercent > 100 {
-		return errors.New("compaction.threshold_percent must be between 1 and 100")
-	}
-	if c.Compaction.KeepTokens < 0 {
-		return errors.New("compaction.keep_tokens must not be negative")
 	}
 	if c.Lanes.MaxConcurrent < 1 {
 		return errors.New("lanes.max_concurrent must be at least 1")

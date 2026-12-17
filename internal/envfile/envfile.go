@@ -1,5 +1,5 @@
 // Package envfile loads the private KEY=VALUE file that cake-bot passes to
-// cake and cake-compact. It deliberately does not mutate the bridge's own
+// cake. It deliberately does not mutate the bridge's own
 // environment or read the bot token.
 package envfile
 

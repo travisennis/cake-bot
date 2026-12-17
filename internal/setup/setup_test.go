@@ -726,6 +726,45 @@ func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	}
 }
 
+func TestSetupWarnsOnLegacyCompactionConfig(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	data, err := os.ReadFile(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["compaction"] = map[string]any{"enabled": true, "binary": "cake-compact"}
+	modified, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigPath, append(modified, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        &out,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   &fakeTelegram{err: errors.New("must not call Telegram")},
+		Commands:   &fakeCommands{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cake-bot: warning:", "cake-compact", "Cake's settings"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	}
+}
+
 func TestSetupMigratesLegacyInstallWithoutReprompting(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()

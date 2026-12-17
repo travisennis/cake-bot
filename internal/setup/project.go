@@ -47,6 +47,7 @@ type RemoveOptions struct {
 type ProjectManager struct {
 	Paths       Paths
 	Out         io.Writer
+	Err         io.Writer
 	Getwd       func() (string, error)
 	LookPath    func(string) (string, error)
 	Commands    Commands
@@ -60,6 +61,13 @@ func (m ProjectManager) out() io.Writer {
 		return io.Discard
 	}
 	return m.Out
+}
+
+func (m ProjectManager) errOut() io.Writer {
+	if m.Err == nil {
+		return io.Discard
+	}
+	return m.Err
 }
 
 func (m ProjectManager) getwd() func() (string, error) {
@@ -110,10 +118,11 @@ func (m ProjectManager) service() Service {
 // leave a trusted hook for an unregistered project; hook and configuration
 // writes are rolled back together if trust or hook installation fails.
 func (m ProjectManager) Add(opts AddOptions) error {
-	cfg, err := config.Load(m.Paths.ConfigPath)
+	cfg, warnings, err := config.LoadWithWarnings(m.Paths.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("configuration: %w; run cake-bot setup first", err)
 	}
+	config.WriteWarnings(m.errOut(), warnings)
 	directory := strings.TrimSpace(opts.Directory)
 	if directory == "" {
 		directory, err = m.getwd()()
@@ -263,10 +272,11 @@ func (m ProjectManager) rollbackAdd(configWritten bool, snapshot *hookFilesSnaps
 // service that was running. State is cleaned directly so a busy lane cannot
 // block a later startup.
 func (m ProjectManager) Remove(opts RemoveOptions) error {
-	cfg, err := config.Load(m.Paths.ConfigPath)
+	cfg, warnings, err := config.LoadWithWarnings(m.Paths.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("configuration: %w; run cake-bot setup first", err)
 	}
+	config.WriteWarnings(m.errOut(), warnings)
 	alias := strings.TrimSpace(opts.Alias)
 	if alias == "" {
 		return errors.New("project alias is required")
@@ -428,10 +438,11 @@ func (m ProjectManager) Remove(opts RemoveOptions) error {
 
 // List prints configured projects with the default marked by an asterisk.
 func (m ProjectManager) List(jsonOut bool) error {
-	cfg, err := config.Load(m.Paths.ConfigPath)
+	cfg, warnings, err := config.LoadWithWarnings(m.Paths.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("configuration: %w; run cake-bot setup first", err)
 	}
+	config.WriteWarnings(m.errOut(), warnings)
 	names := make([]string, 0, len(cfg.Projects))
 	for name := range cfg.Projects {
 		names = append(names, name)

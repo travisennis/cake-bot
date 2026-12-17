@@ -36,8 +36,10 @@ func (s Service) Install(binary, configPath, tokenPath string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("service binary is not a regular file: %s", binary)
 	}
-	if _, err := config.Load(configPath); err != nil {
+	if _, warnings, err := config.LoadWithWarnings(configPath); err != nil {
 		return fmt.Errorf("configuration is not ready: %w; run cake-bot setup first", err)
+	} else {
+		config.WriteWarnings(s.out(), warnings)
 	}
 	if err := checkTokenFile(tokenPath); err != nil {
 		return fmt.Errorf("bot token is not ready: %w; run cake-bot setup first", err)

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/travisennis/cake-bot/internal/bridge"
-	"github.com/travisennis/cake-bot/internal/compact"
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/doctor"
 	"github.com/travisennis/cake-bot/internal/envfile"
@@ -120,10 +119,11 @@ func runBridge() error {
 	envPath := filepath.Join(filepath.Dir(*path), "env")
 	defaultTokenPath := filepath.Join(filepath.Dir(*path), "bot-token")
 	if *showConfig {
-		cfg, err := config.Load(*path)
+		cfg, warnings, err := config.LoadWithWarnings(*path)
 		if err != nil {
 			return err
 		}
+		config.WriteWarnings(os.Stderr, warnings)
 		printConfig(os.Stdout, *path, cfg)
 		return nil
 	}
@@ -204,10 +204,11 @@ func runBridge() error {
 			}
 		}
 	}
-	cfg, err := config.Load(*path)
+	cfg, warnings, err := config.LoadWithWarnings(*path)
 	if err != nil {
 		return err
 	}
+	config.WriteWarnings(os.Stderr, warnings)
 	envEntries, envExists, err := envfile.Load(envPath)
 	if err != nil {
 		return fmt.Errorf("environment file: %w", err)
@@ -221,21 +222,8 @@ func runBridge() error {
 		return err
 	}
 	cfg.CakeBinary = binary
-	compactor := "disabled"
-	if cfg.Compaction.Enabled {
-		path, err := exec.LookPath(cfg.Compaction.Binary)
-		if err != nil {
-			return fmt.Errorf("cake-compact executable %q not found: %w; install cake-compact or disable compaction", cfg.Compaction.Binary, err)
-		}
-		path, err = filepath.Abs(path)
-		if err != nil {
-			return err
-		}
-		cfg.Compaction.Binary = path
-		compactor = path
-	}
 	if *check {
-		fmt.Printf("Configuration valid: %d projects, default %s, cake %s, compactor %s\n", len(cfg.Projects), cfg.DefaultProject, binary, compactor)
+		fmt.Printf("Configuration valid: %d projects, default %s, cake %s\n", len(cfg.Projects), cfg.DefaultProject, binary)
 		if envExists {
 			fmt.Printf("Environment: %s (%d variables)\n", envPath, len(envEntries))
 		} else {
@@ -252,7 +240,7 @@ func runBridge() error {
 	}
 	defer store.Close()
 	baseEnv := envfile.Merge(os.Environ(), envEntries)
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv, AddDirs: []string{bridge.AttachmentsDir(cfg.StatePath)}}, Compactor: compact.Client{}, Env: baseEnv, EnvPath: envPath}
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runner.Runner{Binary: binary, Env: baseEnv, AddDirs: []string{bridge.AttachmentsDir(cfg.StatePath)}}, EnvPath: envPath}
 	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
 	return service.Run(ctx)
 }
@@ -283,7 +271,6 @@ func printConfig(w io.Writer, path string, cfg config.Config) {
 	fmt.Fprintf(w, "routing:\n  topics: %s\n  reply: %t\n  prefix: %t\n", cfg.Routing.Topics, cfg.Routing.Reply, cfg.Routing.Prefix)
 	fmt.Fprintf(w, "telegram:\n  format: %s\n", cfg.Telegram.Format)
 	fmt.Fprintf(w, "telemetry:\n  footer: %t\n", cfg.Telemetry.Footer)
-	fmt.Fprintf(w, "compaction:\n  enabled: %t\n  binary: %s\n  threshold_percent: %d\n  keep_tokens: %d\n", cfg.Compaction.Enabled, cfg.Compaction.Binary, cfg.Compaction.ThresholdPercent, cfg.Compaction.KeepTokens)
 }
 
 func validateModes(check, checkBot, discover, showConfig, version bool) error {
@@ -771,6 +758,7 @@ func runProject(args []string) error {
 	manager := setup.ProjectManager{
 		Paths:       paths,
 		Out:         os.Stdout,
+		Err:         os.Stderr,
 		Getwd:       os.Getwd,
 		LookPath:    exec.LookPath,
 		Commands:    setup.ExecCommands{},

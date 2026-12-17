@@ -73,8 +73,8 @@ loginctl enable-linger "$USER"
 ## Service environment
 
 launchd and systemd do not source your shell startup files. `setup` creates a
-private `env` file next to `config.json` and loads it into every cake and
-cake-compact process. Add one `KEY=VALUE` per line:
+private `env` file next to `config.json` and loads it into every cake process.
+Add one `KEY=VALUE` per line:
 
 ```sh
 # macOS

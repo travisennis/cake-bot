@@ -12,7 +12,8 @@ see [migration-cake-telegram.md](migration-cake-telegram.md).
   Cake keeps its normal model, tools, sandbox, project instructions, and skills;
   cake-bot does not override any of them.
 - A Telegram bot token from [@BotFather](https://core.telegram.org/bots).
-- Optional: `cake-compact` if you enable [context compaction](compaction.md).
+- Optional: Cake 0.2.0 or newer if you enable [native context compaction](compaction.md)
+  in Cake's settings.
 - Go only when building from source.
 
 Your computer must be awake and online to work. The installed macOS service
@@ -98,8 +99,8 @@ installation or trust fails.
 configuration default; `-json` emits a stable array for scripts.
 
 `project remove` refuses to remove the last project and refuses a lane with an
-active task, a running compaction, queued messages, or a failed task awaiting
-retry or discard. It checks that state before stopping a running service, so a
+active task, queued messages, or a failed task awaiting retry or discard. It
+checks that state before stopping a running service, so a
 refused removal does not interrupt the current turn; `-dry-run` reports the
 same blocker without changing anything. Clear a busy lane with `/stop <alias>`
 first. The command then stops the service, retires the project's saved path,
@@ -122,8 +123,8 @@ use the command when the service is running or the lane may be busy.
 ## Add provider keys
 
 launchd and systemd do not read your shell startup files. Setup creates a
-private `env` file beside `config.json` and loads it into every cake and
-cake-compact process. Add one `KEY=VALUE` per line:
+private `env` file beside `config.json` and loads it into every cake process.
+Add one `KEY=VALUE` per line:
 
 ```sh
 # macOS
@@ -156,8 +157,9 @@ cake-bot doctor -network
 ```
 
 `doctor` validates the configuration, project paths and default, token and
-environment-file permissions and sizes, cake and cake-compact resolution, state
-parsing and permissions, and service status. It compares saved project state
+environment-file permissions and sizes, cake resolution, state parsing and
+permissions, and service status. A legacy top-level `compaction` object is a
+warning, not an error. It compares saved project state
 with the configuration: an idle removed project is a retirement warning, while
 unfinished work or a moved path is an error that startup would also refuse. For
 projects with a `.cake` directory it runs `cake trust --status` and reports
@@ -211,9 +213,9 @@ so it is opt-in. Use `-config` or `-token-file` to inspect another installation.
 | `-token-file` | Read the bot token from a private file |
 | `-config` | Use a non-default configuration path |
 
-`-check` validates configuration and resolves the cake executable (and
-`cake-compact` when compaction is enabled) without contacting Telegram or
-calling a model. Run it against the installed files:
+`-check` validates configuration and resolves the cake executable without
+contacting Telegram or calling a model. A legacy `compaction` block is ignored
+with a warning. Run it against the installed files:
 
 ```sh
 # macOS
@@ -232,8 +234,9 @@ cake-bot -config "$CAKE_BOT_DIR/config.json" \
 
 `-show-config` applies defaults and resolves project symlinks, then prints the
 configuration path, projects and default, cake binary, state path, lanes,
-routing, Telegram, telemetry, and compaction settings. It does not print
-`owner_id`, read the token, contact Telegram, or run cake.
+routing, Telegram, and telemetry settings. It does not print `owner_id`, read
+the token, contact Telegram, or run cake. A legacy `compaction` block is ignored
+with a warning.
 
 `-check-bot` reads the token in-process, calls `getMe` with a 15-second
 timeout, and prints `username` plus Telegram's `has_topics_enabled` and
@@ -258,8 +261,9 @@ token file out of project directories and do not ask cake to read it.
 ## Troubleshooting
 
 - `cake executable not found`: install cake or rerun setup with `-cake`.
-- `cake-compact executable not found`: install cake-compact or disable
-  compaction.
+- `warning: ignoring "compaction" settings`: remove the old top-level
+  `compaction` block from `config.json`; configure compaction in Cake's settings
+  instead.
 - Setup cannot find the owner: send `/start` in the private chat, or pass
   `-owner-id`; multiple senders require choosing your own ID.
 - The bridge does not answer `/status`: check `cake-bot service status`, then

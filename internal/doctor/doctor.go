@@ -104,11 +104,16 @@ func Run(opts Options) Report {
 	}
 
 	report := Report{Config: opts.Paths.ConfigPath}
-	cfg, cfgErr := config.Load(opts.Paths.ConfigPath)
+	cfg, warnings, cfgErr := config.LoadWithWarnings(opts.Paths.ConfigPath)
 	if cfgErr != nil {
 		report.add("config", StatusError, "%s: %v", opts.Paths.ConfigPath, cfgErr)
 	} else {
-		report.add("config", StatusOK, "%s (%d projects, default %s)", opts.Paths.ConfigPath, len(cfg.Projects), cfg.DefaultProject)
+		detail := fmt.Sprintf("%s (%d projects, default %s)", opts.Paths.ConfigPath, len(cfg.Projects), cfg.DefaultProject)
+		if len(warnings) > 0 {
+			report.add("config", StatusWarning, "%s; %s", detail, strings.Join(warnings, "; "))
+		} else {
+			report.add("config", StatusOK, "%s", detail)
+		}
 		addProjectChecks(&report, cfg)
 		addProjectHealthChecks(&report, cfg, opts)
 		addBinaryChecks(&report, cfg, opts.LookPath)
@@ -502,16 +507,6 @@ func addBinaryChecks(report *Report, cfg config.Config, lookPath func(string) (s
 	} else {
 		report.add("cake", StatusOK, "%s", path)
 	}
-	if !cfg.Compaction.Enabled {
-		report.add("compactor", StatusOK, "disabled")
-		return
-	}
-	path, err := lookPath(cfg.Compaction.Binary)
-	if err != nil {
-		report.add("compactor", StatusError, "%q not found: %v; install cake-compact or disable compaction", cfg.Compaction.Binary, err)
-		return
-	}
-	report.add("compactor", StatusOK, "%s", path)
 }
 
 func addTokenCheck(report *Report, opts Options) (string, bool) {

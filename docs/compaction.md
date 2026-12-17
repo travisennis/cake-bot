@@ -1,56 +1,61 @@
 # Context compaction
 
-Long conversations eventually exceed cake's context window. With compaction
-enabled, the bridge runs [cake-compact](https://github.com/travisennis/cake-compact)
-after every clean turn that has a session id:
+Compaction is Cake's in-run responsibility. cake-bot never discovers,
+configures, or runs [`cake-compact`](https://github.com/travisennis/cake-compact);
+the bridge has no compaction settings of its own and never reads or writes Cake
+session files. During a long task, Cake compacts its own context before a
+provider request when its configured policy decides the transcript is over the
+limit.
 
-```sh
-cake-compact compact -json -threshold -threshold-percent 80 -keep-tokens 20000 \
-  -cake-bin /path/to/cake -- <session-id>
-```
+## Requirements
 
-The compactor runs in the selected project directory and decides from the
-session's fuller estimate whether it is over the line. Below the threshold it
-returns `compacted:false` in roughly the time it takes to load and plan the
-session; the bridge stays silent. Above it, the compactor appends one
-checkpoint in place and keeps the session id. The next queued turn then resumes
-the same conversation with the compacted context.
+- Native compaction requires Cake 0.2.0 or newer, which emits the
+  `compaction_start`, `compaction`, and `compaction_end` lifecycle events on the
+  stream-json output. Native compaction is disabled by default in that release.
+- Adaptive compaction scheduling is in newer Cake builds; upgrade Cake for
+  threshold-based scheduling.
+- Configure compaction in Cake's settings: set `[compaction] enabled = true` to
+  turn it on, or `[compaction] enabled = false` to opt out explicitly. cake-bot
+  passes no compaction flags and never overrides Cake's model, profile, or
+  reasoning selection.
 
-Compaction is serialized with turns. The turn's replies are queued as they are
-produced, so they deliver while compaction runs, but the bridge does not start
-that lane's next cake process or `/new` until the compactor settles. Other
-project lanes can continue. `/status` shows the lane as `summarizing context`;
-`/stop` stops the compactor and clears queued follow-ups. A successful
-compaction produces one line with the estimated before/after token counts. A
-no-op is silent. A failure produces a warning and leaves the conversation
-unchanged; the turn itself still succeeds.
+## Behavior in the bridge
 
-The bridge never passes summary model, profile, or reasoning-effort overrides.
-The compactor uses its own defaults and cake's normal configuration. It inherits
-the bridge's environment except `TELEGRAM_BOT_TOKEN` and
-`CAKE_INTERACTION_CHANNEL`, runs in its own process group, and has its output and
-stderr bounded. `cake-compact` applies its own 5-minute default timeout.
+- cake-bot decodes compaction lifecycle events forward-compatibly and ignores
+  them. Only assistant `message` records are delivered to Telegram, so a
+  generated summary never appears as a reply.
+- Compaction runs inside the same cake task as the turn. `/status` shows the
+  normal running task, never a separate summarizing phase; `/stop` and a lane
+  stop cancel the cake task, including any in-run compaction, and clear queued
+  follow-ups.
+- The next queued turn resumes the same session id after the compacted turn
+  completes. A compaction no-op is silent.
+- If the cake process exits or is interrupted during compaction, restart
+  recovery treats it like any interrupted active task: the lane is held, its
+  pending work is retained, and the task is never replayed.
 
-Configuration (disabled by default so existing setups are unchanged):
+## Migration from wrapper settings
 
-```json
-"compaction": {
-  "enabled": true,
-  "binary": "cake-compact",
-  "threshold_percent": 80,
-  "keep_tokens": 20000
-}
-```
+Releases before this change ran `cake-compact` after every clean turn and read a
+top-level `"compaction"` object from `config.json`, with `enabled`, `binary`,
+`threshold_percent`, and `keep_tokens` fields. Those settings are no longer
+supported:
 
-`binary` is resolved with `PATH` and validated by `-check` only when compaction
-is enabled. Omit `keep_tokens` to let the compactor choose its default (`20000`
-or one quarter of the model window). The compactor must support
-`cake sessions checkpoint`; an older cake/compactor pair reports a failure that
-does not affect the conversation.
-
-If the bridge restarts during compaction, the checkpoint append is either
-complete or absent; the bridge reports the interrupted active task, holds that
-lane, and keeps its pending work rather than replaying the task. Already
-completed file changes remain.
+- The old top-level object is accepted for compatibility and ignored. The
+  bridge prints one warning on stderr naming the config path and pointing to
+  Cake's settings; startup, `-check`, `-show-config`, setup, project commands,
+  and `doctor` do not fail because of it. Remove the block at your convenience.
+- `cake-compact` is no longer resolved or run. `-check` and `doctor` no longer
+  look for it, and `doctor` reports a legacy compaction block as a configuration
+  warning rather than an error. Remove `cake-compact` from your install if
+  nothing else uses it.
+- State files from older releases may carry `"compacting": true` on a lane.
+  They still load; lane migration clears the flag, project removal ignores it,
+  and the bridge omits the field when saving.
+- The old `binary`, `threshold_percent`, `keep_tokens`, and `enabled` values are
+  not migrated because Cake owns compaction policy. A compaction no-op or
+  failure never fails a turn.
+- Unknown top-level configuration fields are still rejected, so typos are
+  caught by `-check` and `doctor`.
 
 For installation and diagnostics, see [local-setup.md](local-setup.md).

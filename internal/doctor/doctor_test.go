@@ -98,7 +98,6 @@ func newFixture(t *testing.T) *fixture {
 			DefaultProject: "cake",
 			CakeBinary:     "/fixture/cake",
 			StatePath:      filepath.Join(dir, "state.json"),
-			Compaction:     config.Compaction{Binary: "cake-compact", ThresholdPercent: 80, KeepTokens: 20000},
 			Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
 			Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
 			Telemetry:      config.Telemetry{Footer: true},
@@ -192,10 +191,10 @@ func TestHealthyInstallation(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("healthy report failed: %s", render(t, report, false))
 	}
-	if report.Summary.OK != 9 || report.Summary.Warnings != 0 || report.Summary.Errors != 0 {
+	if report.Summary.OK != 8 || report.Summary.Warnings != 0 || report.Summary.Errors != 0 {
 		t.Fatalf("summary = %+v", report.Summary)
 	}
-	for _, name := range []string{"config", "project:cake", "default project", "cake", "compactor", "token", "env", "state", "service"} {
+	for _, name := range []string{"config", "project:cake", "default project", "cake", "token", "env", "state", "service"} {
 		check, ok := findCheck(report, name)
 		if !ok || check.Status != StatusOK {
 			t.Fatalf("%s check = %+v, found %t", name, check, ok)
@@ -205,7 +204,7 @@ func TestHealthyInstallation(t *testing.T) {
 	if strings.Contains(text, testToken) || strings.Contains(text, "SECRET=value") {
 		t.Fatalf("report leaked a secret:\n%s", text)
 	}
-	if !strings.Contains(text, "summary: 9 ok, 0 warning(s), 0 error(s)") {
+	if !strings.Contains(text, "summary: 8 ok, 0 warning(s), 0 error(s)") {
 		t.Fatalf("text output = %q", text)
 	}
 	jsonText := render(t, report, true)
@@ -317,15 +316,22 @@ func TestLegacyStateIsWarning(t *testing.T) {
 	}
 }
 
-func TestCompactorIsRequiredOnlyWhenEnabled(t *testing.T) {
+func TestLegacyCompactionConfigWarnsWithoutFailing(t *testing.T) {
 	f := newFixture(t)
-	f.cfg.Compaction.Enabled = true
-	f.writeConfig()
-	f.lookErrors["cake-compact"] = errors.New("not found")
+	doc := fmt.Sprintf(`{"owner_id":%d,"projects":{"cake":%q},"default_project":"cake","cake_binary":"/fixture/cake","state_path":%q,"compaction":{"enabled":true,"binary":"cake-compact"}}`, f.cfg.OwnerID, f.cfg.Projects["cake"], f.cfg.StatePath)
+	if err := os.WriteFile(f.paths.ConfigPath, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
 	report := f.report()
-	check, ok := findCheck(report, "compactor")
-	if !ok || check.Status != StatusError || !strings.Contains(check.Detail, "not found") {
-		t.Fatalf("compactor check = %+v, found %t", check, ok)
+	check, ok := findCheck(report, "config")
+	if !ok || check.Status != StatusWarning || !strings.Contains(check.Detail, "cake-compact") || !strings.Contains(check.Detail, "Cake's settings") {
+		t.Fatalf("config check = %+v, found %t", check, ok)
+	}
+	if report.Failed() {
+		t.Fatal("legacy compaction settings must not fail doctor")
+	}
+	if _, ok := findCheck(report, "compactor"); ok {
+		t.Fatal("doctor still checks for cake-compact")
 	}
 }
 

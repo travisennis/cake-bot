@@ -23,8 +23,6 @@ func TestLoad(t *testing.T) {
 		{"absolute directory", func(c *Config) { c.Projects = map[string]string{"test": "relative"} }, true},
 		{"known default", func(c *Config) { c.DefaultProject = "missing" }, true},
 		{"absolute state", func(c *Config) { c.StatePath = "relative" }, true},
-		{"compaction threshold range", func(c *Config) { c.Compaction.ThresholdPercent = 101 }, true},
-		{"compaction keep nonnegative", func(c *Config) { c.Compaction.KeepTokens = -1 }, true},
 		{"lane concurrency positive", func(c *Config) { c.Lanes.MaxConcurrent = 0 }, true},
 		{"lane pending positive", func(c *Config) { c.Lanes.MaxPendingPerProject = 0 }, true},
 	} {
@@ -301,27 +299,45 @@ func writeConfigForTest(t *testing.T, cfg Config) string {
 	return path
 }
 
-func TestLoadCompactionDefaults(t *testing.T) {
+func TestLoadIgnoresLegacyCompactionWithWarning(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	data, _ := json.Marshal(Config{
-		OwnerID:        123,
-		Projects:       map[string]string{"test": dir},
-		DefaultProject: "test",
-		StatePath:      filepath.Join(dir, "state.json"),
-		Lanes:          Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, Coalesce: true},
-	})
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	for _, key := range []string{"compaction", "Compaction"} {
+		t.Run(key, func(t *testing.T) {
+			doc := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q,%q:{"enabled":true,"binary":"cake-compact","threshold_percent":75,"keep_tokens":20000}}`, dir, filepath.Join(dir, "state.json"), key)
+			if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, warnings, err := LoadWithWarnings(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("warnings = %q, want 1", warnings)
+			}
+			for _, want := range []string{path, "cake-compact", "Cake's settings", "[compaction] enabled = false"} {
+				if !strings.Contains(warnings[0], want) {
+					t.Fatalf("warning = %q, want %q", warnings[0], want)
+				}
+			}
+			if _, err := Load(path); err != nil {
+				t.Fatalf("Load rejected legacy compaction: %v", err)
+			}
+			if c.OwnerID != 123 || c.DefaultProject != "test" {
+				t.Fatalf("loaded config = %+v", c)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	doc := fmt.Sprintf(`{"owner_id":123,"projects":{"test":%q},"default_project":"test","state_path":%q,"unexpected":true}`, dir, filepath.Join(dir, "state.json"))
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Compaction.Enabled {
-		t.Fatal("compaction must be disabled by default")
-	}
-	if c.Compaction.Binary != "cake-compact" || c.Compaction.ThresholdPercent != 80 || c.Compaction.KeepTokens != 0 {
-		t.Fatalf("compaction defaults = %+v", c.Compaction)
+	if _, _, err := LoadWithWarnings(path); err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("error = %v, want unknown field rejection", err)
 	}
 }
