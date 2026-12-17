@@ -107,11 +107,15 @@ At startup the bridge registers the main commands in the owner's private-chat me
 Send one document or photo, with an optional caption, and the bridge downloads
 it before queueing the task. Files are stored beside `state_path` under
 `attachments/` with mode `0600`, and the prompt starts with
-`[telegram attachment: /absolute/path]` followed by the caption. Cake receives
-read-only access to that directory. The limit is 10 MB; voice, audio, video,
-stickers, and other media are rejected with a reply. Unreferenced files older
-than seven days are removed at startup; queued, active, retryable, and pending
-destination choices keep their files.
+`[telegram attachment: /absolute/path]` followed by the caption. Documents stay
+as file references. When the lane's Cake owner advertises `image_attachments`,
+a saved photo is also sent as a native image path. Otherwise the photo stays a
+file reference with a short visible notice; if Cake rejects an inline photo
+before acceptance, the bridge retries without images and sends a similar notice.
+Cake receives read-only access to that directory. The limit is 10 MB; voice,
+audio, video, stickers, and other media are rejected with a reply. Unreferenced
+files older than seven days are removed at startup; queued, active, retryable,
+and pending destination choices keep their files.
 
 ## Lanes and routing
 

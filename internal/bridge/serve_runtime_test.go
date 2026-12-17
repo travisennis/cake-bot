@@ -269,6 +269,50 @@ func TestCompactionNoticesAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestImageFallbackNoticeAndDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   string
+	}{
+		{runner.ImageFallbackUnsupported, "The selected model does not accept image attachments; the photo was sent as a file reference."},
+		{runner.ImageFallbackOneShot, "Inline image attachments are unavailable in one-shot mode; the photo was sent as a file reference."},
+		{runner.ImageFallbackRejected, "Cake could not attach the photo directly; it was sent as a file reference instead."},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var logs bytes.Buffer
+			h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+				b.Logger = log.New(&logs, "", 0)
+			})
+			h.tg.updates <- []telegram.Update{update(1, "task")}
+			call := receive(t, h.r.calls)
+			call.finish <- runner.Result{
+				Text:          "answer",
+				ImageFallback: tc.reason,
+			}
+			var notices []string
+			for {
+				message := receive(t, h.tg.delivered)
+				if strings.Contains(message.Text, "file reference") {
+					notices = append(notices, message.Text)
+				}
+				if strings.Contains(message.Text, "answer") {
+					break
+				}
+			}
+			if !slices.Equal(notices, []string{tc.want}) {
+				t.Fatalf("notices = %q, want %q", notices, tc.want)
+			}
+			h.stop(t)
+			if h.err != nil {
+				t.Fatal(h.err)
+			}
+			if want := "image attachment fallback for project p: reason=" + tc.reason; !strings.Contains(logs.String(), want) {
+				t.Fatalf("log missing %q: %s", want, logs.String())
+			}
+		})
+	}
+}
+
 func TestBridgeShutdownRetiresRuntime(t *testing.T) {
 	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
 		b.Runner.(*fakeRunner).shutdownDone = make(chan struct{})

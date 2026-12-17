@@ -80,6 +80,21 @@ func TestRunCapturesNativeCompactionWithoutDeliveringSummary(t *testing.T) {
 	}
 }
 
+func TestRunReportsImageFallbackForOneShot(t *testing.T) {
+	r := fake(t, `test "$#" = 3 || exit 10
+ test "$1 $2 $3" = '--output-format stream-json -' || exit 11
+ test "$(cat)" = 'hello' || exit 12
+ printf '%s\n' '{"type":"task_complete","session_id":"current","subtype":"success","result":"done"}'
+`)
+	got := r.RunEvents(context.Background(), Request{Dir: t.TempDir(), Prompt: "hello", Images: []string{"/state/attachments/photo.jpg"}}, Events{})
+	if got.Err != nil || got.Text != "done" {
+		t.Fatalf("result = %+v", got)
+	}
+	if got.ImageFallback != ImageFallbackOneShot {
+		t.Fatalf("image fallback = %q, want %q", got.ImageFallback, ImageFallbackOneShot)
+	}
+}
+
 func TestRunPassesAttachmentReadDirectory(t *testing.T) {
 	r := fake(t, `test "$#" = 5 || exit 10
  test "$1 $2 $3 $4 $5" = '--output-format stream-json --add-dir /state/attachments -' || exit 11

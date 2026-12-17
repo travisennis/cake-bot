@@ -22,6 +22,7 @@ type Job struct {
 	Prompt           string   `json:"prompt"`
 	ReplyToMessageID int64    `json:"reply_to_message_id,omitempty"`
 	Attachments      []string `json:"attachments,omitempty"`
+	Images           []string `json:"images,omitempty"`
 	Kind             string   `json:"kind,omitempty"`
 	Retry            bool     `json:"retry,omitempty"`
 }
@@ -112,6 +113,7 @@ type Choice struct {
 	Command     string            `json:"command,omitempty"`
 	Text        string            `json:"text,omitempty"`
 	Attachments []string          `json:"attachments,omitempty"`
+	Images      []string          `json:"images,omitempty"`
 	Projects    []string          `json:"projects"`
 	Snapshots   map[string]string `json:"snapshots,omitempty"`
 	CreatedAt   int64             `json:"created_at,omitempty"`

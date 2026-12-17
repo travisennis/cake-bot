@@ -50,7 +50,14 @@ type Result struct {
 	Model             string
 	ModelConfig       string
 	Compactions       []CompactionSummary
+	ImageFallback     string
 }
+
+const (
+	ImageFallbackUnsupported = "unsupported"
+	ImageFallbackOneShot     = "one_shot"
+	ImageFallbackRejected    = "rejected"
+)
 
 type usageRecord struct {
 	InputTokens        uint64 `json:"input_tokens"`
@@ -126,6 +133,9 @@ func (r Runner) Run(ctx context.Context, dir, sessionID, prompt string, onSessio
 // callbacks. Request.Lane is ignored by the one-shot runner.
 func (r Runner) RunEvents(ctx context.Context, req Request, events Events) Result {
 	result := Result{SessionID: req.SessionID, ExitCode: -1}
+	if len(req.Images) > 0 {
+		result.ImageFallback = ImageFallbackOneShot
+	}
 	if err := ctx.Err(); err != nil {
 		result.Canceled = true
 		result.Err = err
@@ -205,7 +215,7 @@ func (r Runner) RunEvents(ctx context.Context, req Request, events Events) Resul
 	go func() { _, _ = io.Copy(&stderr, stderrR); close(stderrDone) }()
 	parsed := make(chan Result, 1)
 	go func() {
-		out := Result{SessionID: req.SessionID}
+		out := Result{SessionID: req.SessionID, ImageFallback: result.ImageFallback}
 		state := newStreamState(&out, events)
 		scanner := bufio.NewScanner(stdoutR)
 		scanner.Buffer(make([]byte, 64<<10), maxEvent)

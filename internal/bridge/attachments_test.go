@@ -46,6 +46,9 @@ func TestInboundDocumentIsSavedAndQueued(t *testing.T) {
 	if !strings.Contains(call.prompt, "Summarize this") {
 		t.Fatalf("prompt lost the caption: %q", call.prompt)
 	}
+	if len(call.req.Images) != 0 {
+		t.Fatalf("document produced image attachments: %v", call.req.Images)
+	}
 	file := attachmentPromptPath(t, call.prompt)
 	if filepath.Dir(file) != AttachmentsDir(h.path) {
 		t.Fatalf("attachment %q is outside %q", file, AttachmentsDir(h.path))
@@ -87,6 +90,9 @@ func TestInboundPhotoUsesLargestRendition(t *testing.T) {
 	file := attachmentPromptPath(t, call.prompt)
 	if filepath.Ext(file) != ".jpg" {
 		t.Fatalf("photo path = %q", file)
+	}
+	if len(call.req.Images) != 1 || call.req.Images[0] != file {
+		t.Fatalf("photo images = %v, want [%s]", call.req.Images, file)
 	}
 	call.finish <- runner.Result{Text: "done"}
 	h.sent(t, "done")
@@ -290,7 +296,7 @@ func TestAttachmentReferencesFollowChoicesAndCoalescing(t *testing.T) {
 	svc := Bridge{Store: &state.Store{Data: *data}, Config: config.Config{Routing: config.Routing{Reply: true, Prefix: true}, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
 	d := &svc.Store.Data
 	m := &telegram.Message{MessageID: 1, Text: "task", MessageThreadID: 5}
-	svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, d, &scheduler{names: []string{"a", "b"}}, "", "", "task", []string{"/tmp/attachment"})
+	svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, d, &scheduler{names: []string{"a", "b"}}, "", "", "task", []string{"/tmp/attachment"}, []string{"/tmp/photo.jpg"})
 	if len(d.Choices) != 1 {
 		t.Fatalf("choices = %+v", d.Choices)
 	}
@@ -298,13 +304,19 @@ func TestAttachmentReferencesFollowChoicesAndCoalescing(t *testing.T) {
 		if len(choice.Attachments) != 1 || choice.Attachments[0] != "/tmp/attachment" {
 			t.Fatalf("choice lost attachment reference: %+v", choice)
 		}
+		if len(choice.Images) != 1 || choice.Images[0] != "/tmp/photo.jpg" {
+			t.Fatalf("choice lost image reference: %+v", choice)
+		}
 	}
 
 	merged := mergeJobs([]state.Job{
-		{Prompt: "one", Attachments: []string{"/a"}},
-		{Prompt: "two", Attachments: []string{"/b"}},
+		{Prompt: "one", Attachments: []string{"/a"}, Images: []string{"/a.jpg"}},
+		{Prompt: "two", Attachments: []string{"/b"}, Images: []string{"/b.jpg"}},
 	})
 	if len(merged.Attachments) != 2 || merged.Attachments[0] != "/a" || merged.Attachments[1] != "/b" {
 		t.Fatalf("merged attachments = %v", merged.Attachments)
+	}
+	if len(merged.Images) != 2 || merged.Images[0] != "/a.jpg" || merged.Images[1] != "/b.jpg" {
+		t.Fatalf("merged images = %v", merged.Images)
 	}
 }

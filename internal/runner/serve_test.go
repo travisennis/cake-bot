@@ -641,3 +641,195 @@ while IFS= read -r line; do :; done
 		})
 	}
 }
+
+func readPromptFrames(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	frames := make([]map[string]any, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("prompt frame %q: %v", line, err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+func TestRuntimeServeSendsImagesWhenAdvertised(t *testing.T) {
+	script := writeFakeCake(t, `
+printf '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"sess-img","resumed":false,"cwd":"%s","features":["prompt_queue","keep_queue","prompt_cancelled","image_attachments"]}\n' "$PWD"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> "$PWD/prompts"
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"prompt_accepted","id":"%s"}\n' "$id"
+      printf '{"type":"task_start","session_id":"sess-img","task_id":"task-1","prompt_id":"%s"}\n' "$id"
+      printf '{"type":"message","role":"assistant","content":"seen"}\n'
+      printf '{"type":"task_complete","session_id":"sess-img","task_id":"task-1","subtype":"success","is_error":false,"result":"seen"}\n'
+      printf '{"type":"idle","last_task_id":"task-1","outcome":"success"}\n'
+      ;;
+    *'"type":"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+`)
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "tg-photo.jpg")
+	if err := os.WriteFile(photo, []byte("jpeg"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(script, nil, nil)
+	defer func() {
+		if err := rt.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	prompt := attachmentFraming(photo, "What is this?")
+	res := rt.Run(context.Background(), Request{Lane: "p", Dir: dir, Prompt: prompt, Images: []string{photo, ""}}, Events{})
+	if res.Err != nil || res.Text != "seen" || res.ImageFallback != "" {
+		t.Fatalf("result = %+v", res)
+	}
+	frames := readPromptFrames(t, filepath.Join(dir, "prompts"))
+	if len(frames) != 1 {
+		t.Fatalf("prompts = %+v", frames)
+	}
+	if frames[0]["content"] != prompt {
+		t.Fatalf("content = %v, want %q", frames[0]["content"], prompt)
+	}
+	images, ok := frames[0]["images"].([]any)
+	if !ok || len(images) != 1 {
+		t.Fatalf("images = %#v", frames[0]["images"])
+	}
+	entry, _ := images[0].(map[string]any)
+	if entry["type"] != "path" || entry["path"] != photo {
+		t.Fatalf("image entry = %#v", entry)
+	}
+}
+
+func TestRuntimeServeImageFallbackWhenFeatureAbsent(t *testing.T) {
+	script := writeFakeCake(t, `
+printf '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"sess-text","resumed":false,"cwd":"%s","features":["prompt_queue","keep_queue","prompt_cancelled"]}\n' "$PWD"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> "$PWD/prompts"
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"prompt_accepted","id":"%s"}\n' "$id"
+      printf '{"type":"task_start","session_id":"sess-text","task_id":"task-1","prompt_id":"%s"}\n' "$id"
+      printf '{"type":"task_complete","session_id":"sess-text","task_id":"task-1","subtype":"success","is_error":false,"result":"ok"}\n'
+      printf '{"type":"idle","last_task_id":"task-1","outcome":"success"}\n'
+      ;;
+    *'"type":"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+`)
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "tg-photo.jpg")
+	if err := os.WriteFile(photo, []byte("jpeg"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(script, nil, nil)
+	defer func() {
+		if err := rt.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	prompt := attachmentFraming(photo, "What is this?")
+	res := rt.Run(context.Background(), Request{Lane: "p", Dir: dir, Prompt: prompt, Images: []string{photo}}, Events{})
+	if res.Err != nil || res.Text != "ok" {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.ImageFallback != ImageFallbackUnsupported {
+		t.Fatalf("image fallback = %q, want %q", res.ImageFallback, ImageFallbackUnsupported)
+	}
+	frames := readPromptFrames(t, filepath.Join(dir, "prompts"))
+	if len(frames) != 1 {
+		t.Fatalf("prompts = %+v", frames)
+	}
+	if _, ok := frames[0]["images"]; ok {
+		t.Fatalf("prompt sent images without the feature: %#v", frames[0])
+	}
+	if frames[0]["content"] != prompt {
+		t.Fatalf("content = %v, want the file-reference fallback", frames[0]["content"])
+	}
+}
+
+func TestRuntimeServeRetriesWithoutImagesAfterInvalidImage(t *testing.T) {
+	script := writeFakeCake(t, `
+printf '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"sess-retry","resumed":false,"cwd":"%s","features":["prompt_queue","keep_queue","prompt_cancelled","image_attachments"]}\n' "$PWD"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> "$PWD/prompts"
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *'"images"'*)
+          printf '{"type":"serve_error","code":"invalid_image","message":"prompt image 1 would be omitted from the request","fatal":false,"prompt_id":"%s"}\n' "$id"
+          ;;
+        *)
+          printf '{"type":"prompt_accepted","id":"%s"}\n' "$id"
+          printf '{"type":"task_start","session_id":"sess-retry","task_id":"task-1","prompt_id":"%s"}\n' "$id"
+          printf '{"type":"message","role":"assistant","content":"recovered"}\n'
+          printf '{"type":"task_complete","session_id":"sess-retry","task_id":"task-1","subtype":"success","is_error":false,"result":"recovered"}\n'
+          printf '{"type":"idle","last_task_id":"task-1","outcome":"success"}\n'
+          ;;
+      esac
+      ;;
+    *'"type":"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+`)
+	dir := t.TempDir()
+	photo := filepath.Join(dir, "tg-photo.jpg")
+	if err := os.WriteFile(photo, []byte("jpeg"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(script, nil, nil)
+	defer func() {
+		if err := rt.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	prompt := attachmentFraming(photo, "What is this?")
+	res := rt.Run(context.Background(), Request{Lane: "p", Dir: dir, Prompt: prompt, Images: []string{photo}}, Events{})
+	if res.Err != nil || res.Text != "recovered" {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.ImageFallback != ImageFallbackRejected {
+		t.Fatalf("image fallback = %q, want %q", res.ImageFallback, ImageFallbackRejected)
+	}
+	frames := readPromptFrames(t, filepath.Join(dir, "prompts"))
+	if len(frames) != 2 {
+		t.Fatalf("prompts = %+v", frames)
+	}
+	if frames[0]["id"] != "p1" || frames[1]["id"] != "p2" {
+		t.Fatalf("prompt ids = %v, %v", frames[0]["id"], frames[1]["id"])
+	}
+	if _, ok := frames[0]["images"]; !ok {
+		t.Fatalf("first prompt had no images: %#v", frames[0])
+	}
+	if _, ok := frames[1]["images"]; ok {
+		t.Fatalf("retry kept images: %#v", frames[1])
+	}
+	if frames[0]["content"] != prompt || frames[1]["content"] != prompt {
+		t.Fatalf("contents = %v / %v, want %q", frames[0]["content"], frames[1]["content"], prompt)
+	}
+}
+
+func attachmentFraming(file, caption string) string {
+	return "[telegram attachment: " + file + "]\n" + caption
+}

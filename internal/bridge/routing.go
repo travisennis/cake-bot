@@ -75,7 +75,7 @@ func (b *Bridge) assistantFeedback(job state.Job, text string, buttons [][]state
 }
 
 // routeInput resolves tasks and project controls before either can mutate a lane.
-func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments []string) {
+func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments, images []string) {
 	m := u.Message
 	topic := b.topicProject(m.MessageThreadID)
 	var candidates []string
@@ -83,7 +83,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 		if len(candidates) == 0 {
 			candidates = s.names
 		}
-		b.askDestination(m, d, u.UpdateID, command, text, attachments, candidates, reason)
+		b.askDestination(m, d, u.UpdateID, command, text, attachments, images, candidates, reason)
 	}
 	if arg != "" {
 		candidates = matches(s.names, arg)
@@ -137,7 +137,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 		b.topicDirectory(m, d, s)
 		return
 	}
-	b.applyInput(ctx, m, u.UpdateID, d, s, command, target, text, attachments)
+	b.applyInput(ctx, m, u.UpdateID, d, s, command, target, text, attachments, images)
 }
 
 func laneSnapshot(l *state.Lane) string {
@@ -145,13 +145,13 @@ func laneSnapshot(l *state.Lane) string {
 	return fmt.Sprintf("%x", digest(string(raw)))
 }
 
-func (b *Bridge) askDestination(m *telegram.Message, d *state.Data, updateID int64, command, text string, attachments []string, names []string, reason string) {
+func (b *Bridge) askDestination(m *telegram.Message, d *state.Data, updateID int64, command, text string, attachments, images []string, names []string, reason string) {
 	token, err := newStopToken()
 	if err != nil {
 		b.respond(m, "Could not prepare the picker. Please resend your message.", "", nil)
 		return
 	}
-	choice := state.Choice{UpdateID: updateID, MessageID: m.MessageID, ThreadID: m.MessageThreadID, Text: text, Attachments: attachments, Command: command, Projects: names, CreatedAt: time.Now().Unix()}
+	choice := state.Choice{UpdateID: updateID, MessageID: m.MessageID, ThreadID: m.MessageThreadID, Text: text, Attachments: attachments, Images: images, Command: command, Projects: names, CreatedAt: time.Now().Unix()}
 	var rows [][]state.Button
 	for i, name := range names {
 		label := "Send to " + name
@@ -198,10 +198,10 @@ func (b *Bridge) chooseDestination(ctx context.Context, cq *telegram.CallbackQue
 	m := &telegram.Message{Chat: cq.Message.Chat, MessageID: choice.MessageID, MessageThreadID: choice.ThreadID}
 	delete(d.Choices, token)
 	if !projectConfigured(name, s.names) || (choice.Snapshots[name] != "" && choice.Snapshots[name] != laneSnapshot(d.Lanes[name])) {
-		b.askDestination(m, d, choice.UpdateID, choice.Command, choice.Text, choice.Attachments, s.names, "Work changed. Choose again.")
+		b.askDestination(m, d, choice.UpdateID, choice.Command, choice.Text, choice.Attachments, choice.Images, s.names, "Work changed. Choose again.")
 		b.answerCallback(ctx, cq.ID, "Work changed.")
 		return
 	}
-	b.applyInput(ctx, m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments)
+	b.applyInput(ctx, m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments, choice.Images)
 	b.answerCallback(ctx, cq.ID, "Selected "+name+".")
 }

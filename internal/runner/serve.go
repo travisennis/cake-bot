@@ -179,7 +179,7 @@ func (rt *Runtime) runLocked(ctx context.Context, ls *laneRuntime, req Request, 
 		existing = owner
 	}
 
-	result := existing.runTask(ctx, req.Prompt, events)
+	result := existing.runTask(ctx, req, events)
 	rt.mu.Lock()
 	owner := ls.owner
 	if owner == existing {
@@ -769,8 +769,18 @@ func (o *serveOwner) nextPromptID() string {
 	return fmt.Sprintf("p%d", o.seq)
 }
 
-func (o *serveOwner) runTask(ctx context.Context, prompt string, events Events) Result {
+func (o *serveOwner) runTask(ctx context.Context, req Request, events Events) Result {
+	images := make([]string, 0, len(req.Images))
+	for _, path := range req.Images {
+		if path != "" {
+			images = append(images, path)
+		}
+	}
+	sendImages := len(images) > 0 && o.ready.HasFeature("image_attachments")
 	result := Result{SessionID: o.ready.SessionID, ExitCode: -1}
+	if len(images) > 0 && !sendImages {
+		result.ImageFallback = ImageFallbackUnsupported
+	}
 	state := newStreamState(&result, events)
 	if err := ctx.Err(); err != nil {
 		result.Canceled = true
@@ -779,10 +789,27 @@ func (o *serveOwner) runTask(ctx context.Context, prompt string, events Events) 
 	}
 	promptID := o.nextPromptID()
 	o.discard.Store(false)
-	if err := o.writeJSON(map[string]any{"type": "prompt", "id": promptID, "content": prompt}); err != nil {
+	writePrompt := func(images []string) error {
+		frame := map[string]any{"type": "prompt", "id": promptID, "content": req.Prompt}
+		if len(images) > 0 {
+			entries := make([]map[string]string, 0, len(images))
+			for _, path := range images {
+				entries = append(entries, map[string]string{"type": "path", "path": path})
+			}
+			frame["images"] = entries
+		}
+		return o.writeJSON(frame)
+	}
+	var sendErr error
+	if sendImages {
+		sendErr = writePrompt(images)
+	} else {
+		sendErr = writePrompt(nil)
+	}
+	if sendErr != nil {
 		o.healthy.Store(false)
 		result = state.takeResult()
-		result.Err = fmt.Errorf("send cake prompt: %w", err)
+		result.Err = fmt.Errorf("send cake prompt: %w", sendErr)
 		return result
 	}
 
@@ -875,7 +902,21 @@ func (o *serveOwner) runTask(ctx context.Context, prompt string, events Events) 
 					o.discard.Store(true)
 					return result
 				}
-				if frame.PromptID == promptID || (frame.PromptID == "" && !accepted) {
+				matchesPrompt := frame.PromptID == promptID || (frame.PromptID == "" && !accepted)
+				if matchesPrompt && !accepted && !taskStarted && frame.Code == "invalid_image" && sendImages && !interruptSent && ctx.Err() == nil {
+					sendImages = false
+					state.result.ImageFallback = ImageFallbackRejected
+					promptID = o.nextPromptID()
+					if err := writePrompt(nil); err != nil {
+						o.healthy.Store(false)
+						_ = state.finish(time.Now())
+						result = state.takeResult()
+						result.Err = fmt.Errorf("send cake prompt: %w", err)
+						return result
+					}
+					continue
+				}
+				if matchesPrompt {
 					promptErr = fmt.Errorf("cake serve rejected prompt (%s): %s", frame.Code, frame.Message)
 					if !accepted && !taskStarted {
 						_ = state.finish(time.Now())

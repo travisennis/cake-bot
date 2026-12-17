@@ -918,7 +918,7 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 			}
 			svc := Bridge{Store: &state.Store{Data: *d}, Config: config.Config{Routing: tc.routing, Lanes: config.Lanes{MaxPendingPerProject: 20}}}
 			data := &svc.Store.Data
-			svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text, nil)
+			svc.routeInput(context.Background(), telegram.Update{Message: m, UpdateID: 1}, data, &scheduler{names: projects}, "", "", m.Text, nil, nil)
 			if tc.project == "" {
 				if len(data.Choices) != 1 {
 					t.Fatal("missing destination choice")

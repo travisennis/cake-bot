@@ -166,6 +166,18 @@ audio, video, stickers, and other media receive a clear rejection. Unreferenced
 files expire after seven days at startup; queued, active, failed, and pending
 destination choices keep their files.
 
+Documents always stay as file references in the prompt. Saved photos are also
+sent as native `images` path attachments when the lane's `cake serve` owner
+advertises the `image_attachments` feature in its ready frame. When the owner
+omits that feature (for example a text-only model or a one-shot fallback),
+photos stay as file references and the bridge sends a short notice that inline
+image attachments are unavailable. If an owner that advertises the
+feature rejects the prompt with `invalid_image` before acceptance, the bridge
+retries once without inline images and sends a notice that the photo was sent
+as a file reference instead. Images are never silently dropped. Queued jobs,
+destination choices, failures, and coalesced bursts all retain the photo paths
+together with the full attachment list.
+
 ## Access
 
 Only messages and callback taps from the configured numeric owner ID in that

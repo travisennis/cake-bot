@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
 )
@@ -92,6 +93,19 @@ func attachmentPrompt(file, caption string) string {
 		return line + "\n" + caption
 	}
 	return line
+}
+
+func imageFallbackNotice(reason string) string {
+	switch reason {
+	case runner.ImageFallbackUnsupported:
+		return "The selected model does not accept image attachments; the photo was sent as a file reference."
+	case runner.ImageFallbackOneShot:
+		return "Inline image attachments are unavailable in one-shot mode; the photo was sent as a file reference."
+	case runner.ImageFallbackRejected:
+		return "Cake could not attach the photo directly; it was sent as a file reference instead."
+	default:
+		return ""
+	}
 }
 
 func attachmentErrorMessage(err error) string {
@@ -220,16 +234,20 @@ func (b *Bridge) cleanupAttachments(d *state.Data) {
 		}
 		for i := range lane.Pending {
 			add(lane.Pending[i].Attachments)
+			add(lane.Pending[i].Images)
 		}
 		if lane.Active != nil {
 			add(lane.Active.Attachments)
+			add(lane.Active.Images)
 		}
 		if lane.Failed != nil {
 			add(lane.Failed.Job.Attachments)
+			add(lane.Failed.Job.Images)
 		}
 	}
 	for _, choice := range d.Choices {
 		add(choice.Attachments)
+		add(choice.Images)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

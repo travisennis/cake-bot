@@ -133,7 +133,7 @@ func TestInspectRejectsInvalidState(t *testing.T) {
 		content string
 		want    string
 	}{
-		{name: "future schema", content: `{"schema_version":3}`, want: "newer than supported"},
+		{name: "future schema", content: `{"schema_version":4}`, want: "newer than supported"},
 		{name: "negative schema", content: `{"schema_version":-1}`, want: "invalid"},
 		{name: "unknown field", content: `{"schema_version":2,"unknown":true}`, want: "unknown field"},
 		{name: "null", content: `null`, want: "JSON object"},

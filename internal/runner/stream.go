@@ -15,6 +15,7 @@ type Request struct {
 	Dir       string
 	SessionID string
 	Prompt    string
+	Images    []string
 }
 
 // Owner describes the ready identity of a cake serve process.

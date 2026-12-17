@@ -5,7 +5,7 @@ advisory lock. A second bridge using the same state file fails immediately. Use
 only one listener per bot token; Telegram polling conflicts if another instance
 is already polling or a webhook is configured.
 
-State files carry `schema_version: 2`. Before migrating an older file, the
+State files carry `schema_version: 3`. Before migrating an older file, the
 bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
 never overwrites an existing backup. A file from a newer schema fails startup
 with an actionable error and is left untouched. Destination pickers expire after
@@ -28,10 +28,12 @@ retire idle state. A project whose configured path changes is rejected instead
 of silently resuming the old conversation in the new directory.
 
 Inbound documents and photos live under `attachments/` beside `state_path`,
-with a `0700` directory and `0600` files. Startup removes unreferenced regular
-files older than seven days; it never removes a file referenced by a queued,
-active, failed-task, or destination-picker record, and it never follows a
-symlink.
+with a `0700` directory and `0600` files. Jobs and destination choices keep the
+full attachment list plus the subset of Telegram photo paths eligible for native
+serve image attachments; schema 3 added the photo image references. Startup
+removes unreferenced regular files older than seven days; it never removes a
+file referenced by a queued, active, failed-task, or destination-picker record,
+and it never follows a symlink.
 
 Incoming update offsets and queued tasks are persisted together before polling
 acknowledges them. The active task is persisted before launch, and its session
@@ -70,6 +72,13 @@ queue instead. Keep the private state file: deleting it loses conversation
 bindings, lane queues, and deduplication progress. Corrupt state fails closed.
 Telegram only retains unreceived updates for up to 24 hours. See the
 [Bot API](https://core.telegram.org/bots/api#getting-updates).
+
+Images are sent inline only when the ready owner advertises `image_attachments`.
+If the owner omits the feature, the run falls back to one-shot, or Cake rejects
+an image before `prompt_accepted`, the bridge keeps the file-reference prompt
+and posts a short visible fallback notice; an `invalid_image` rejection is
+retried once without inline images, while a failure after acceptance is never
+replayed.
 
 The adapter forwards every non-empty assistant `message` record from stream-json
 and does not forward reasoning or tool logs. Function-call records contribute
