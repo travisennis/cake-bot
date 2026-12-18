@@ -80,4 +80,21 @@ supported:
 - Unknown top-level configuration fields are still rejected, so typos are
   caught by `-check` and `doctor`.
 
+## Rollback
+
+Setting Cake's `[compaction] enabled = false` stops new native checkpoints
+without deleting or bypassing existing ones; set it back to `true` to resume.
+
+To return to between-turn compaction while `cake-compact` is still available:
+
+1. Stop the bridge and install `cake-bot` `v0.2.0` and `cake-compact`.
+2. Set Cake's `[compaction] enabled = false` so native compaction does not also
+   run. Never run both compactors in one session.
+3. Restore the legacy top-level `"compaction"` object in `config.json` and
+   remove `lanes.max_resident_owners`; `v0.2.0` rejects that newer key.
+4. Restore the pre-upgrade `<state_path>.v2.bak` backup to `state_path`.
+   Current state is schema 3 and is rejected by `v0.2.0`; changes persisted
+   after the backup are lost. If no schema 2 backup exists, use a fresh
+   `state_path`.
+
 For installation and diagnostics, see [local-setup.md](local-setup.md).
