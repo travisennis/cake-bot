@@ -356,6 +356,190 @@ done
 	})
 }
 
+func TestRuntimeServeWaitersWakeOnSlotChanges(t *testing.T) {
+	script := writeFakeCake(t, `
+printf 'start\n' >> "$PWD/log"
+printf '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"sess-wait","resumed":false,"cwd":"%s","features":["prompt_queue","keep_queue","prompt_cancelled"]}\n' "$PWD"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf 'prompt\n' >> "$PWD/log"
+      if [ -f "$PWD/block" ] && [ ! -f "$PWD/release" ]; then
+        while [ ! -f "$PWD/release" ]; do sleep 0.01; done
+      fi
+      printf '{"type":"prompt_accepted","id":"%s"}\n' "$id"
+      printf '{"type":"task_start","session_id":"sess-wait","task_id":"task-1","prompt_id":"%s"}\n' "$id"
+      printf '{"type":"message","role":"assistant","content":"ok"}\n'
+      printf '{"type":"task_complete","session_id":"sess-wait","task_id":"task-1","subtype":"success","is_error":false,"result":"ok"}\n'
+      printf '{"type":"idle","last_task_id":"task-1","outcome":"success"}\n'
+      ;;
+    *'"type":"shutdown"'*)
+      printf 'shutdown\n' >> "$PWD/log"
+      exit 0
+      ;;
+  esac
+done
+`)
+
+	type laneResult struct {
+		lane string
+		res  Result
+	}
+	startBlocked := func(t *testing.T, rt *Runtime, dir string) <-chan laneResult {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "block"), []byte("1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan laneResult, 1)
+		go func() {
+			results <- laneResult{"a", rt.Run(context.Background(), Request{Lane: "a", Dir: dir, Prompt: "a"}, Events{})}
+		}()
+		waitForFileText(t, filepath.Join(dir, "log"), "prompt", 2*time.Second)
+		return results
+	}
+	waitResult := func(t *testing.T, ch <-chan laneResult, timeout time.Duration) laneResult {
+		t.Helper()
+		select {
+		case got := <-ch:
+			return got
+		case <-time.After(timeout):
+			t.Fatalf("timed out waiting for lane result")
+			return laneResult{}
+		}
+	}
+
+	t.Run("slot release", func(t *testing.T) {
+		rt := NewRuntime(script, nil, nil)
+		rt.MaxResident = 1
+		dirA, dirB := t.TempDir(), t.TempDir()
+		defer func() {
+			_ = os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600)
+			if err := rt.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown: %v", err)
+			}
+		}()
+		aResults := startBlocked(t, rt, dirA)
+		bResults := make(chan laneResult, 1)
+		go func() {
+			bResults <- laneResult{"b", rt.Run(context.Background(), Request{Lane: "b", Dir: dirB, Prompt: "b"}, Events{})}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		select {
+		case got := <-bResults:
+			t.Fatalf("lane %s finished before the slot was freed: %+v", got.lane, got.res)
+		default:
+		}
+		if err := os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range []<-chan laneResult{aResults, bResults} {
+			got := waitResult(t, ch, 3*time.Second)
+			if got.res.Err != nil {
+				t.Fatalf("lane %s result = %+v", got.lane, got.res)
+			}
+		}
+		logA, err := os.ReadFile(filepath.Join(dirA, "log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(logA), "shutdown") {
+			t.Fatalf("lane a was not retired: %q", logA)
+		}
+		logB, err := os.ReadFile(filepath.Join(dirB, "log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(strings.TrimSpace(string(logB)), "start"); got != 1 {
+			t.Fatalf("lane b starts = %d", got)
+		}
+	})
+
+	t.Run("context cancellation", func(t *testing.T) {
+		rt := NewRuntime(script, nil, nil)
+		rt.MaxResident = 1
+		dirA, dirB := t.TempDir(), t.TempDir()
+		defer func() {
+			_ = os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600)
+			if err := rt.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown: %v", err)
+			}
+		}()
+		aResults := startBlocked(t, rt, dirA)
+		ctx, cancel := context.WithCancel(context.Background())
+		bResults := make(chan laneResult, 1)
+		go func() {
+			bResults <- laneResult{"b", rt.Run(ctx, Request{Lane: "b", Dir: dirB, Prompt: "b"}, Events{})}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		got := waitResult(t, bResults, 2*time.Second)
+		if !got.res.Canceled || !errors.Is(got.res.Err, context.Canceled) {
+			t.Fatalf("canceled result = %+v", got.res)
+		}
+		if data, err := os.ReadFile(filepath.Join(dirB, "log")); err == nil && strings.Contains(string(data), "start") {
+			t.Fatalf("canceled lane started an owner: %q", data)
+		}
+		if err := os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitResult(t, aResults, 3*time.Second); got.res.Err != nil {
+			t.Fatalf("lane a result = %+v", got.res)
+		}
+	})
+
+	t.Run("shutdown", func(t *testing.T) {
+		rt := NewRuntime(script, nil, nil)
+		rt.MaxResident = 1
+		dirA, dirB := t.TempDir(), t.TempDir()
+		defer func() {
+			_ = os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600)
+			_ = rt.Shutdown(context.Background())
+		}()
+		aResults := startBlocked(t, rt, dirA)
+		bResults := make(chan laneResult, 1)
+		go func() {
+			bResults <- laneResult{"b", rt.Run(context.Background(), Request{Lane: "b", Dir: dirB, Prompt: "b"}, Events{})}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- rt.Shutdown(context.Background()) }()
+		got := waitResult(t, bResults, 2*time.Second)
+		if got.res.Err == nil || !strings.Contains(got.res.Err.Error(), "runner is closed") {
+			t.Fatalf("waiting lane result = %+v, want runner closed", got.res)
+		}
+		if err := os.WriteFile(filepath.Join(dirA, "release"), []byte("1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitResult(t, aResults, 3*time.Second); got.res.Err != nil {
+			t.Fatalf("lane a result = %+v", got.res)
+		}
+		select {
+		case err := <-shutdownDone:
+			if err != nil {
+				t.Fatalf("shutdown: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("shutdown did not finish")
+		}
+	})
+}
+
+func waitForFileText(t *testing.T, path, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(data), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not contain %q: %q, err=%v", path, want, data, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestRuntimeFallsBackToOneShotWhenServeIsUnavailable(t *testing.T) {
 	script := writeFakeCake(t, `
 if [ "$1" = "serve" ]; then

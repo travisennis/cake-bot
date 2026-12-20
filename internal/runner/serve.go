@@ -45,6 +45,7 @@ type Runtime struct {
 	residents        int
 	closed           bool
 	serveUnsupported bool
+	slotChanged      chan struct{}
 }
 
 type laneRuntime struct {
@@ -65,7 +66,35 @@ func NewRuntime(binary string, env, addDirs []string) *Runtime {
 		AddDirs:     addDirs,
 		MaxResident: defaultMaxResidentOwners,
 		IdleTimeout: defaultOwnerIdleTimeout,
+		slotChanged: make(chan struct{}),
 	}
+}
+
+// slotChangedLocked returns the channel closed when resident-slot state changes.
+// Callers must hold rt.mu.
+func (rt *Runtime) slotChangedLocked() chan struct{} {
+	if rt.slotChanged == nil {
+		rt.slotChanged = make(chan struct{})
+	}
+	return rt.slotChanged
+}
+
+// notifySlotChanged wakes every reserveSlot waiter.
+func (rt *Runtime) notifySlotChanged() {
+	rt.mu.Lock()
+	rt.notifySlotChangedLocked()
+	rt.mu.Unlock()
+}
+
+// notifySlotChangedLocked broadcasts a slot-state change. Callers must hold
+// rt.mu.
+func (rt *Runtime) notifySlotChangedLocked() {
+	if rt.slotChanged == nil {
+		rt.slotChanged = make(chan struct{})
+		return
+	}
+	close(rt.slotChanged)
+	rt.slotChanged = make(chan struct{})
 }
 
 func (rt *Runtime) logf(format string, args ...any) {
@@ -106,7 +135,10 @@ func (rt *Runtime) Run(ctx context.Context, req Request, events Events) Result {
 	}
 	ls := rt.lane(req.Lane)
 	ls.op.Lock()
-	defer ls.op.Unlock()
+	defer func() {
+		ls.op.Unlock()
+		rt.notifySlotChanged()
+	}()
 
 	rt.mu.Lock()
 	closed = rt.closed
@@ -187,11 +219,13 @@ func (rt *Runtime) runLocked(ctx context.Context, ls *laneRuntime, req Request, 
 		if existing.usable() {
 			ls.lastUsed = time.Now()
 			rt.armIdleTimerLocked(ls)
+			rt.notifySlotChangedLocked()
 			rt.mu.Unlock()
 			return result
 		}
 		ls.owner = nil
 		ls.lastUsed = time.Now()
+		rt.notifySlotChangedLocked()
 	}
 	rt.mu.Unlock()
 	if owner == existing {
@@ -230,18 +264,22 @@ func (rt *Runtime) expireIdle(ls *laneRuntime, gen uint64, timeout time.Duration
 	if !ls.op.TryLock() {
 		return
 	}
-	defer ls.op.Unlock()
 	rt.mu.Lock()
 	if rt.closed || ls.owner == nil || ls.busy || ls.idleGen != gen || time.Since(ls.lastUsed) < timeout {
 		rt.mu.Unlock()
+		ls.op.Unlock()
+		rt.notifySlotChanged()
 		return
 	}
 	owner := ls.owner
 	ls.owner = nil
 	ls.idleTimer = nil
+	rt.notifySlotChangedLocked()
 	rt.mu.Unlock()
 	rt.disposeOwner(owner, owner.usable())
 	rt.releaseResident()
+	ls.op.Unlock()
+	rt.notifySlotChanged()
 }
 
 func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error {
@@ -268,6 +306,7 @@ func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error 
 			}
 			candidates = append(candidates, candidate{lane: ls, owner: ls.owner, lastUsed: ls.lastUsed})
 		}
+		wait := rt.slotChangedLocked()
 		rt.mu.Unlock()
 		sort.Slice(candidates, func(i, j int) bool {
 			return candidates[i].lastUsed.Before(candidates[j].lastUsed)
@@ -296,6 +335,7 @@ func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error 
 			rt.disposeOwner(owner, owner.usable())
 			rt.releaseResident()
 			c.lane.op.Unlock()
+			rt.notifySlotChanged()
 			evicted = true
 			break
 		}
@@ -305,7 +345,7 @@ func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(25 * time.Millisecond):
+		case <-wait:
 		}
 	}
 }
@@ -315,6 +355,7 @@ func (rt *Runtime) releaseResident() {
 	if rt.residents > 0 {
 		rt.residents--
 	}
+	rt.notifySlotChangedLocked()
 	rt.mu.Unlock()
 }
 
@@ -331,7 +372,10 @@ func (rt *Runtime) disposeOwner(owner *serveOwner, graceful bool) {
 func (rt *Runtime) Retire(ctx context.Context, lane string) error {
 	ls := rt.lane(lane)
 	ls.op.Lock()
-	defer ls.op.Unlock()
+	defer func() {
+		ls.op.Unlock()
+		rt.notifySlotChanged()
+	}()
 	rt.mu.Lock()
 	owner := ls.owner
 	ls.owner = nil
@@ -341,6 +385,7 @@ func (rt *Runtime) Retire(ctx context.Context, lane string) error {
 		ls.idleTimer.Stop()
 		ls.idleTimer = nil
 	}
+	rt.notifySlotChangedLocked()
 	rt.mu.Unlock()
 	if owner == nil {
 		return nil
@@ -358,6 +403,7 @@ func (rt *Runtime) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	rt.closed = true
+	rt.notifySlotChangedLocked()
 	lanes := make([]*laneRuntime, 0, len(rt.lanes))
 	for _, ls := range rt.lanes {
 		lanes = append(lanes, ls)
@@ -375,6 +421,7 @@ func (rt *Runtime) Shutdown(ctx context.Context) error {
 			ls.idleTimer.Stop()
 			ls.idleTimer = nil
 		}
+		rt.notifySlotChangedLocked()
 		rt.mu.Unlock()
 		if owner != nil {
 			if err := owner.close(owner.usable()); err != nil && firstErr == nil {
@@ -383,6 +430,7 @@ func (rt *Runtime) Shutdown(ctx context.Context) error {
 			rt.releaseResident()
 		}
 		ls.op.Unlock()
+		rt.notifySlotChanged()
 	}
 	return firstErr
 }
