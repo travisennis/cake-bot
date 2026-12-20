@@ -195,6 +195,7 @@ so it is opt-in. Use `-config` or `-token-file` to inspect another installation.
 | `cake-bot project add -default` | Make the added project the configuration default |
 | `cake-bot project remove -default <alias>` | Choose the new default when removing the current one |
 | `cake-bot project list -json` | Print a stable project array for scripts |
+| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print version, revision, and modified state |
 | `cake-bot doctor -json` | Print the doctor report as stable JSON |

@@ -71,8 +71,8 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
    ```
 
    `-hook` installs the opt-in Telegram interaction hook and trusts the new snapshot; review and tune `.cake/hooks/telegram.md` afterward. If the project already has an untrusted or changed `.cake` snapshot, inspect `cake trust --status` and rerun with `-trust`. See [project interaction](docs/project-interaction-context.md).
-4. Add provider keys cake reads from the environment to the private `env` file beside `config.json`; launchd and systemd do not read shell startup files.
-5. Send `/status` to check the service without invoking a model. Ordinary text starts a real cake task using your configured provider and quota.
+3. Add provider keys cake reads from the environment to the private `env` file beside `config.json`; launchd and systemd do not read shell startup files.
+4. Send `/status` to check the service without invoking a model. Ordinary text starts a real cake task using your configured provider and quota.
 
 Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup.md](docs/local-setup.md).
 
@@ -86,6 +86,7 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 | `/project cake` | Set the default project; queued work is unchanged |
 | `/switch` | Alias for `/project`; `/switch cake` selects a project |
 | `/to cake <task>` | Send a single task to cake and keep the current selection |
+| `/bind <project>` | Attach a private project topic to a project (topic mode) |
 | `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
 | `/new cake` | Queue a fresh conversation in the named lane after its pending work |
 | `/status`, `/queue` | Show each project's state, progress, queue, last turn, and retained failure |
@@ -131,7 +132,7 @@ and pending destination choices keep their files.
 | `telemetry.footer` | `true` | Append elapsed time, turns, tools, tokens, and model after a turn |
 | `telegram.format` | `"html"` | Render Markdown as Telegram HTML; `"plain"` disables rendering |
 
-Project aliases must be unique ignoring case, and each must resolve to a distinct directory after symlinks; configuration load and setup reject collisions instead of merging lanes. With several projects, project-addressed replies start with `project · ` so late results stay recognizable. The defaults are in [examples/config.json](examples/config.json).
+Project aliases use letters, digits, `_`, or `-`; they must be unique ignoring case, may not be `all` or start with `-`, and each must resolve to a distinct directory after symlinks. Configuration load and setup reject collisions instead of merging lanes. With several projects, project-addressed replies start with `project · ` so late results stay recognizable. The defaults are in [examples/config.json](examples/config.json).
 
 ## Context compaction
 
