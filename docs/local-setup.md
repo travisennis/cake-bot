@@ -59,9 +59,11 @@ If `cake` is not on `PATH`, pass `-cake /path/to/cake`.
 Setup writes the configuration, token, environment file, and state path under
 `$HOME/Library/Application Support/cake-bot` on macOS or
 `${XDG_CONFIG_HOME:-$HOME/.config}/cake-bot` on Linux. The directory is mode
-`0700`; the configuration, token, and env files are `0600`. It then installs
-and starts a launchd or systemd user service. Pass `-service=false` to configure
-only the foreground binary.
+`0700`; the configuration, token, and env files are `0600`. Pass `-config` to
+place the configuration and its companion files beside another path instead;
+setup then leaves the default directory and any legacy `cake-telegram` data
+alone. It then installs and starts a launchd or systemd user service. Pass
+`-service=false` to configure only the foreground binary.
 
 For scripted setup, supply a readable `-token-file` (or `TELEGRAM_BOT_TOKEN`),
 plus `-owner-id`, `-project`, and `-service=false`; setup then makes no
@@ -195,7 +197,7 @@ so it is opt-in. Use `-config` or `-token-file` to inspect another installation.
 | `cake-bot project add -default` | Make the added project the configuration default |
 | `cake-bot project remove -default <alias>` | Choose the new default when removing the current one |
 | `cake-bot project list -json` | Print a stable project array for scripts |
-| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow) |
+| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow, `-config` for another installation) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print version, revision, and modified state |
 | `cake-bot doctor -json` | Print the doctor report as stable JSON |

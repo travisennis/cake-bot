@@ -85,18 +85,20 @@ func Run(opts Options, deps Deps) error {
 	}
 
 	migrated := false
-	if legacy, err := os.Stat(opts.Paths.LegacyDir); err == nil && legacy.IsDir() {
-		empty, err := dirMissingOrEmpty(opts.Paths.ConfigDir)
-		if err != nil {
-			return err
-		}
-		if empty {
-			migrated, err = Migrate(MigrateOptions{Paths: opts.Paths, Commands: deps.Commands, Out: deps.Out})
+	if opts.Paths.UsesDefaultConfigLocation() {
+		if legacy, err := os.Stat(opts.Paths.LegacyDir); err == nil && legacy.IsDir() {
+			empty, err := dirMissingOrEmpty(opts.Paths.ConfigDir)
 			if err != nil {
 				return err
 			}
-		} else {
-			fmt.Fprintf(deps.Out, "Found %s but %s is not empty; leaving the old data untouched\n", opts.Paths.LegacyDir, opts.Paths.ConfigDir)
+			if empty {
+				migrated, err = Migrate(MigrateOptions{Paths: opts.Paths, Commands: deps.Commands, Out: deps.Out})
+				if err != nil {
+					return err
+				}
+			} else {
+				fmt.Fprintf(deps.Out, "Found %s but %s is not empty; leaving the old data untouched\n", opts.Paths.LegacyDir, opts.Paths.ConfigDir)
+			}
 		}
 	}
 	configExists := fileExists(opts.Paths.ConfigPath)

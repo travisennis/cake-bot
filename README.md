@@ -45,7 +45,7 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
 | `cake-bot doctor` | Validate an installed bridge without a model call |
 | `cake-bot service <action>` | `install`, `uninstall`, `start`, `stop`, `restart`, or `status` |
 | `cake-bot project <action>` | `add`, `remove`, or `list` configured projects |
-| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow) |
+| `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow, `-config` for another installation) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print the build version |
 

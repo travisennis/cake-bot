@@ -3,9 +3,11 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Paths are the files cake-bot owns for one user. ConfigRoot is the platform
@@ -49,6 +51,34 @@ func DefaultPaths() (Paths, error) {
 		LegacyLabel: "com.travisennis.cake-telegram",
 		Goos:        runtime.GOOS,
 	}, nil
+}
+
+// ForConfig returns a copy of p with the configuration and its companion
+// files placed beside configPath. Installation labels, the home directory,
+// the platform config root, and legacy locations are retained.
+func (p Paths) ForConfig(configPath string) (Paths, error) {
+	if strings.TrimSpace(configPath) == "" {
+		return Paths{}, errors.New("configuration path is empty")
+	}
+	abs, err := filepath.Abs(configPath)
+	if err != nil {
+		return Paths{}, err
+	}
+	dir := filepath.Dir(abs)
+	p.ConfigDir = dir
+	p.ConfigPath = abs
+	p.TokenPath = filepath.Join(dir, "bot-token")
+	p.StatePath = filepath.Join(dir, "state.json")
+	p.LogPath = filepath.Join(dir, "service.log")
+	return p, nil
+}
+
+// UsesDefaultConfigLocation reports whether p points at the standard
+// configuration file under ConfigRoot.
+func (p Paths) UsesDefaultConfigLocation() bool {
+	defaultDir := filepath.Join(p.ConfigRoot, "cake-bot")
+	return filepath.Clean(p.ConfigDir) == filepath.Clean(defaultDir) &&
+		filepath.Clean(p.ConfigPath) == filepath.Join(filepath.Clean(defaultDir), "config.json")
 }
 
 // EnvPath is the private service environment file next to the configuration.

@@ -138,6 +138,140 @@ func createLegacyInstall(t *testing.T, paths Paths, projectDir string) {
 	}
 }
 
+func TestPathsForConfigDerivesCompanionPaths(t *testing.T) {
+	defaults := testPaths(t, "darwin")
+	customPath := filepath.Join(t.TempDir(), "nested", "config.json")
+	paths, err := defaults.ForConfig(customPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(customPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(abs)
+	if paths.ConfigDir != dir || paths.ConfigPath != abs {
+		t.Fatalf("config paths = %q, %q; want %q, %q", paths.ConfigDir, paths.ConfigPath, dir, abs)
+	}
+	for name, got := range map[string]string{
+		"token": paths.TokenPath,
+		"state": paths.StatePath,
+		"log":   paths.LogPath,
+		"env":   paths.EnvPath(),
+	} {
+		want := filepath.Join(dir, map[string]string{"token": "bot-token", "state": "state.json", "log": "service.log", "env": "env"}[name])
+		if got != want {
+			t.Fatalf("%s path = %q, want %q", name, got, want)
+		}
+	}
+	if paths.Home != defaults.Home || paths.ConfigRoot != defaults.ConfigRoot || paths.LegacyDir != defaults.LegacyDir ||
+		paths.Label != defaults.Label || paths.LegacyLabel != defaults.LegacyLabel || paths.Goos != defaults.Goos {
+		t.Fatalf("ForConfig did not preserve installation fields: %+v", paths)
+	}
+	if !defaults.UsesDefaultConfigLocation() {
+		t.Fatal("default paths should use the default config location")
+	}
+	if paths.UsesDefaultConfigLocation() {
+		t.Fatal("custom config path should not use the default config location")
+	}
+	if _, err := defaults.ForConfig("  "); err == nil {
+		t.Fatal("expected an empty config path error")
+	}
+}
+
+func TestSetupCustomConfigDoesNotCreateDefaultDirOrMigrateLegacy(t *testing.T) {
+	defaults := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	createLegacyInstall(t, defaults, projectDir)
+	customConfig := filepath.Join(t.TempDir(), "custom", "config.json")
+	paths, err := defaults.ForConfig(customConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg := &fakeTelegram{info: telegram.BotInfo{Username: "fixture_bot"}, owner: 123}
+	var out strings.Builder
+	err = Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        &out,
+		Getenv:     func(string) string { return "" },
+		LookPath:   func(string) (string, error) { return "/usr/bin/cake", nil },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		ReadSecret: func(string) (string, error) { return "123:custom-token", nil },
+		Telegram:   tg,
+		Commands:   &fakeCommands{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultDir := filepath.Join(defaults.ConfigRoot, "cake-bot")
+	if _, err := os.Stat(defaultDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default config directory was touched: %v", err)
+	}
+	if _, err := os.Stat(defaults.LegacyDir); err != nil {
+		t.Fatalf("legacy directory was moved: %v", err)
+	}
+	if strings.Contains(out.String(), "Migrated") {
+		t.Fatalf("output = %q, want no migration", out.String())
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatePath != paths.StatePath {
+		t.Fatalf("state_path = %q, want %q", cfg.StatePath, paths.StatePath)
+	}
+	for _, path := range []string{paths.ConfigPath, paths.TokenPath, paths.EnvPath()} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("custom file %s: %v", path, err)
+		}
+	}
+}
+
+func TestSetupExistingCustomConfigPreservesExplicitStatePath(t *testing.T) {
+	defaults := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	customConfig := filepath.Join(t.TempDir(), "custom", "config.json")
+	paths, err := defaults.ForConfig(customConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitState := filepath.Join(t.TempDir(), "explicit-state.json")
+	writeTestConfig(t, paths.ConfigPath, explicitState, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "" },
+		LookPath:   func(string) (string, error) { return "/usr/bin/cake", nil },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   &fakeTelegram{err: errors.New("must not call Telegram")},
+		Commands:   &fakeCommands{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("existing custom configuration was rewritten")
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatePath != explicitState {
+		t.Fatalf("state_path = %q, want explicit %q", cfg.StatePath, explicitState)
+	}
+}
+
 func TestMigrateMovesDataAndRewritesStatePath(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()

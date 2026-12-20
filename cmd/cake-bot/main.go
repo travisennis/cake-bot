@@ -508,7 +508,10 @@ func runSetup(args []string) error {
 	if err := unexpectedArgs(fs, `run "cake-bot setup -help" for setup flags`); err != nil {
 		return err
 	}
-	paths.ConfigPath = *configPath
+	paths, err = paths.ForConfig(*configPath)
+	if err != nil {
+		return err
+	}
 	paths.TokenPath = resolveTokenPath(paths.ConfigPath, *tokenPath)
 	deps := setup.Deps{
 		Out:        os.Stdout,
@@ -594,8 +597,10 @@ func runDoctor(args []string) error {
 	if err := unexpectedArgs(fs, `run "cake-bot doctor -help" for doctor flags`); err != nil {
 		return err
 	}
-	paths.ConfigPath = *configPath
-	paths.TokenPath = resolveTokenPath(paths.ConfigPath, "")
+	paths, err = paths.ForConfig(*configPath)
+	if err != nil {
+		return err
+	}
 	report := doctor.Run(doctor.Options{
 		Paths:     paths,
 		TokenFile: *tokenPath,
@@ -667,7 +672,10 @@ func runService(args []string) error {
 	if err := unexpectedArgs(fs, `run "cake-bot service -help" for service flags`); err != nil {
 		return err
 	}
-	paths.ConfigPath = *configPath
+	paths, err = paths.ForConfig(*configPath)
+	if err != nil {
+		return err
+	}
 	paths.TokenPath = resolveTokenPath(paths.ConfigPath, *tokenPath)
 	service := setup.Service{
 		Paths:    paths,
@@ -847,6 +855,7 @@ func runLogs(args []string) error {
 	}
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(os.Stdout)
+	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
 	lines := fs.Int("n", 100, "number of recent log lines")
 	var follow bool
 	fs.BoolVar(&follow, "follow", false, "stream new lines until interrupted")
@@ -858,6 +867,10 @@ func runLogs(args []string) error {
 		return usageError(err.Error())
 	}
 	if err := unexpectedArgs(fs, `run "cake-bot logs -help" for logs flags`); err != nil {
+		return err
+	}
+	paths, err = paths.ForConfig(*configPath)
+	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
