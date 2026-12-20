@@ -47,7 +47,9 @@ offers **Withdraw**. **Details** shows the saved session and scheduler capacity.
 Set `lanes.coalesce` to `false` to run one turn per message.
 
 An edit to a message that is still waiting replaces that queued part. An edit to
-a message whose turn is already active is queued as a new task. A burst's first
+a message whose turn is already active is queued as a new task. Editing keeps
+the original routing decision: a reply-routed message keeps an alias prefix in
+its prompt, while a prefix-routed message strips its alias again. A burst's first
 reply is threaded to its last source message and says how many messages it
 handled.
 

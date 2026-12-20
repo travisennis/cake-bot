@@ -32,7 +32,7 @@ func TestPersistence(t *testing.T) {
 		ReplyIndex:    []ReplyEntry{{MessageID: 900, Project: "cake"}},
 		Lanes: map[string]*Lane{
 			"cake": {
-				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello", Attachments: []string{"/state/attachments/pending.txt"}, Images: []string{"/state/attachments/pending-photo.jpg"}}},
+				Pending: []Job{{UpdateIDs: []int64{43}, SourceMessageIDs: []int64{8}, ChatID: 1, Project: "cake", Prompt: "hello", PrefixStripped: true, Attachments: []string{"/state/attachments/pending.txt"}, Images: []string{"/state/attachments/pending-photo.jpg"}}},
 				Active:  &Job{UpdateIDs: []int64{41}, SourceMessageIDs: []int64{7}, ChatID: 1, Project: "cake", Prompt: "active", Attachments: []string{"/state/attachments/active.txt"}, Images: []string{"/state/attachments/active-photo.jpg"}},
 				Failed: &FailedJob{
 					Job:       Job{UpdateIDs: []int64{40}, ChatID: 1, Project: "cake", Prompt: "failed", Attachments: []string{"/state/attachments/failed.txt"}},
@@ -668,7 +668,7 @@ func TestVersionOneStateIsBackedUpAndLoadsAttachments(t *testing.T) {
 	}
 }
 
-func TestVersionTwoStateIsBackedUpBeforeSchemaThree(t *testing.T) {
+func TestVersionTwoStateIsBackedUpOnMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	contents := []byte(`{"schema_version":2,"offset":5,"sessions":{"p":"session"},"default_lane":"p","lanes":{"p":{"pending":[{"chat_id":1,"project":"p","prompt":"queued","attachments":["/state/attachments/report.pdf"]}]}}}`)
 	if err := os.WriteFile(path, contents, 0600); err != nil {
@@ -687,6 +687,30 @@ func TestVersionTwoStateIsBackedUpBeforeSchemaThree(t *testing.T) {
 		t.Fatalf("job = %+v", job)
 	}
 	backup, err := os.ReadFile(path + ".v2.bak")
+	if err != nil || string(backup) != string(contents) {
+		t.Fatalf("backup = %q, %v", backup, err)
+	}
+}
+
+func TestVersionThreeStateIsBackedUpBeforeSchemaFour(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	contents := []byte(`{"schema_version":3,"offset":5,"sessions":{"p":"session"},"default_lane":"p","lanes":{"p":{"pending":[{"chat_id":1,"project":"p","prompt":"queued","images":["/state/photo.jpg"]}]}}}`)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Data.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("schema = %d, want %d", s.Data.SchemaVersion, CurrentSchemaVersion)
+	}
+	job := s.Data.Lanes["p"].Pending[0]
+	if job.Prompt != "queued" || job.PrefixStripped || len(job.Images) != 1 {
+		t.Fatalf("job = %+v", job)
+	}
+	backup, err := os.ReadFile(path + ".v3.bak")
 	if err != nil || string(backup) != string(contents) {
 		t.Fatalf("backup = %q, %v", backup, err)
 	}
@@ -711,7 +735,7 @@ func TestOldSchemaChoicesStartTTLAtMigration(t *testing.T) {
 
 func TestFutureSchemaFailsClosed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	contents := []byte(`{"schema_version":4,"future_field":true}`)
+	contents := []byte(`{"schema_version":5,"future_field":true}`)
 	if err := os.WriteFile(path, contents, 0600); err != nil {
 		t.Fatal(err)
 	}

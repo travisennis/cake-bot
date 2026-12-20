@@ -111,7 +111,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := os.WriteFile(f.paths.EnvPath(), []byte("SECRET=value\nMODE=test\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":3,"offset":3,"sessions":{}}`), 0600); err != nil {
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":4,"offset":3,"sessions":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -240,7 +240,7 @@ func TestMissingOrLooseFilesFail(t *testing.T) {
 		{name: "loose env", mutate: func(f *fixture) { os.Chmod(f.paths.EnvPath(), 0644) }, check: "env", want: "0600"},
 		{name: "missing state", mutate: func(f *fixture) { os.Remove(f.paths.StatePath) }, check: "state", want: "missing"},
 		{name: "loose state", mutate: func(f *fixture) { os.Chmod(f.paths.StatePath, 0644) }, check: "state", want: "0600"},
-		{name: "future state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":4}`), 0600) }, check: "state", want: "newer than supported"},
+		{name: "future state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":5}`), 0600) }, check: "state", want: "newer than supported"},
 		{name: "corrupt state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte("{"), 0600) }, check: "state", want: "read state"},
 		{name: "missing cake", mutate: func(f *fixture) { f.lookErrors["/fixture/cake"] = errors.New("not found") }, check: "cake", want: "not found"},
 	}
@@ -726,7 +726,7 @@ func TestStateProjectChecks(t *testing.T) {
 
 func TestStateOwnerMismatchFailsDoctor(t *testing.T) {
 	f := newFixture(t)
-	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":3,"owner_id":99,"sessions":{}}`), 0600); err != nil {
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":4,"owner_id":99,"sessions":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	report := f.report()
@@ -745,7 +745,7 @@ func TestStateOwnerMismatchFailsDoctor(t *testing.T) {
 
 	for _, owner := range []int64{0, 42} {
 		f := newFixture(t)
-		stateData := fmt.Sprintf(`{"schema_version":3,"owner_id":%d,"sessions":{}}`, owner)
+		stateData := fmt.Sprintf(`{"schema_version":4,"owner_id":%d,"sessions":{}}`, owner)
 		if err := os.WriteFile(f.paths.StatePath, []byte(stateData), 0600); err != nil {
 			t.Fatal(err)
 		}

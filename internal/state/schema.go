@@ -13,7 +13,8 @@ import (
 // CurrentSchemaVersion is the state schema written by this release. Version 2
 // added optional attachment references to jobs and destination choices.
 // Version 3 added optional image references for Telegram photos.
-const CurrentSchemaVersion = 3
+// Version 4 added the edited-message prefix-routing flag to jobs.
+const CurrentSchemaVersion = 4
 
 const backupSuffix = ".bak"
 

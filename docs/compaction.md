@@ -93,7 +93,7 @@ To return to between-turn compaction while `cake-compact` is still available:
 3. Restore the legacy top-level `"compaction"` object in `config.json` and
    remove `lanes.max_resident_owners`; `v0.2.0` rejects that newer key.
 4. Restore the pre-upgrade `<state_path>.v2.bak` backup to `state_path`.
-   Current state is schema 3 and is rejected by `v0.2.0`; changes persisted
+   Current state is schema 4 and is rejected by `v0.2.0`; changes persisted
    after the backup are lost. If no schema 2 backup exists, use a fresh
    `state_path`.
 

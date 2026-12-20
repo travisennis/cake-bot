@@ -891,22 +891,23 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 	projects := []string{"Cake", "a", "b"}
 	both := config.Routing{Reply: true, Prefix: true}
 	tests := []struct {
-		name    string
-		text    string
-		replyTo int64
-		routing config.Routing
-		project string
-		prompt  string
+		name           string
+		text           string
+		replyTo        int64
+		routing        config.Routing
+		project        string
+		prompt         string
+		prefixStripped bool
 	}{
 		{name: "default", text: "task", routing: both, project: "a", prompt: "task"},
 		{name: "reply beats prefix", text: "Cake: task", replyTo: 900, routing: both, project: "b", prompt: "Cake: task"},
 		{name: "unknown reply", text: "task", replyTo: 901, routing: both, project: "", prompt: "task"},
 		{name: "removed reply project", text: "task", replyTo: 902, routing: both, project: "", prompt: "task"},
-		{name: "prefix case insensitive", text: "cake: fix tests", routing: both, project: "Cake", prompt: "fix tests"},
-		{name: "prefix exact", text: "Cake:fix tests", routing: both, project: "Cake", prompt: "fix tests"},
-		{name: "prefix empty prompt", text: "cake:", routing: both, project: "Cake", prompt: ""},
+		{name: "prefix case insensitive", text: "cake: fix tests", routing: both, project: "Cake", prompt: "fix tests", prefixStripped: true},
+		{name: "prefix exact", text: "Cake:fix tests", routing: both, project: "Cake", prompt: "fix tests", prefixStripped: true},
+		{name: "prefix empty prompt", text: "cake:", routing: both, project: "Cake", prompt: "", prefixStripped: true},
 		{name: "unknown alias", text: "nope: keep this", routing: both, project: "a", prompt: "nope: keep this"},
-		{name: "reply disabled", text: "cake: fix", replyTo: 900, routing: config.Routing{Reply: false, Prefix: true}, project: "Cake", prompt: "fix"},
+		{name: "reply disabled", text: "cake: fix", replyTo: 900, routing: config.Routing{Reply: false, Prefix: true}, project: "Cake", prompt: "fix", prefixStripped: true},
 		{name: "prefix disabled", text: "cake: fix", routing: config.Routing{Reply: true, Prefix: false}, project: "a", prompt: "cake: fix"},
 		{name: "both disabled", text: "cake: fix", replyTo: 900, routing: config.Routing{Reply: false, Prefix: false}, project: "a", prompt: "cake: fix"},
 	}
@@ -936,7 +937,7 @@ func TestRouteMessagePrecedenceAndFallbacks(t *testing.T) {
 				}
 				return
 			}
-			if len(lane.Pending) != 1 || lane.Pending[0].Prompt != tc.prompt || data.DefaultLane != "a" {
+			if len(lane.Pending) != 1 || lane.Pending[0].Prompt != tc.prompt || lane.Pending[0].PrefixStripped != tc.prefixStripped || data.DefaultLane != "a" {
 				t.Fatalf("wrong route: %+v", data.Lanes)
 			}
 
@@ -2229,6 +2230,113 @@ func TestEditPartOfActiveCoalescedJobQueuesNewTask(t *testing.T) {
 	h.tg.updates <- []telegram.Update{editUpdate(3, 1, "revised first")}
 	h.sent(t, "Edited message queued.")
 	active.finish <- runner.Result{Text: "group done"}
+	next := receive(t, h.r.calls)
+	if next.prompt != "revised first" {
+		t.Fatalf("edited active part ran as %q", next.prompt)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditReplyRoutedMessagePreservesPrefix(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
+		d.ReplyIndex = []state.ReplyEntry{{MessageID: 900, Project: "cake-repl"}}
+	}, "", nil, nil)
+	h.tg.updates <- []telegram.Update{update(1, "active")}
+	active := receive(t, h.r.calls)
+	if active.dir != h.dirs["cake"] {
+		t.Fatal(active)
+	}
+	h.tg.updates <- []telegram.Update{replyUpdate(2, 900, "cake: original")}
+	h.sent(t, "Task queued.")
+	h.tg.updates <- []telegram.Update{editUpdate(3, 2, "cake: revised")}
+	h.sent(t, "Updated the queued message.")
+	job := h.b.Store.Data.Lanes["cake-repl"].Pending[0]
+	if job.Prompt != "cake: revised" || job.PrefixStripped {
+		t.Fatalf("reply-routed edited job = %+v", job)
+	}
+	active.finish <- runner.Result{Text: "active done"}
+	h.sent(t, "active done")
+	next := receive(t, h.r.calls)
+	if next.dir != h.dirs["cake-repl"] || next.prompt != "cake: revised" {
+		t.Fatalf("next run = %+v", next)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditPrefixRoutedMessageStripsPrefix(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "active")}
+	active := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(2, "p: original")}
+	h.sent(t, "Task queued.")
+	h.tg.updates <- []telegram.Update{editUpdate(3, 2, "p: revised")}
+	h.sent(t, "Updated the queued message.")
+	job := h.b.Store.Data.Lanes["p"].Pending[0]
+	if job.Prompt != "revised" || !job.PrefixStripped {
+		t.Fatalf("prefix-routed edited job = %+v", job)
+	}
+	active.finish <- runner.Result{Text: "active done"}
+	h.sent(t, "active done")
+	next := receive(t, h.r.calls)
+	if next.prompt != "revised" {
+		t.Fatalf("next prompt = %q", next.prompt)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditActivePrefixRoutedMessagePreservesStripping(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p: original")}
+	active := receive(t, h.r.calls)
+	if active.prompt != "original" {
+		t.Fatalf("active prompt = %q", active.prompt)
+	}
+	h.tg.updates <- []telegram.Update{editUpdate(2, 1, "p: revised")}
+	h.sent(t, "Edited message queued.")
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active == nil || lane.Active.Prompt != "original" || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "revised" || !lane.Pending[0].PrefixStripped {
+		t.Fatalf("lane after active edit = %+v", lane)
+	}
+	active.finish <- runner.Result{Text: "original done"}
+	h.sent(t, "original done")
+	next := receive(t, h.r.calls)
+	if next.prompt != "revised" {
+		t.Fatalf("next prompt = %q", next.prompt)
+	}
+	next.finish <- runner.Result{Text: "revised done"}
+	h.sent(t, "revised done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestEditActivePrefixRoutedCoalescedMessagePreservesStripping(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "p: first"), update(2, "p: second")}
+	active := receive(t, h.r.calls)
+	if !strings.Contains(active.prompt, "1. first") || !strings.Contains(active.prompt, "2. second") {
+		t.Fatalf("active prompt = %q", active.prompt)
+	}
+	h.tg.updates <- []telegram.Update{editUpdate(3, 1, "p: revised first")}
+	h.sent(t, "Edited message queued.")
+	active.finish <- runner.Result{Text: "group done"}
+	h.sent(t, "group done")
 	next := receive(t, h.r.calls)
 	if next.prompt != "revised first" {
 		t.Fatalf("edited active part ran as %q", next.prompt)

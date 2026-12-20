@@ -13,13 +13,16 @@ import (
 )
 
 type Job struct {
-	ThreadID         int64    `json:"thread_id,omitempty"`
-	UpdateIDs        []int64  `json:"update_ids,omitempty"`
-	UpdateID         int64    `json:"update_id,omitempty"` // legacy single-update field
-	SourceMessageIDs []int64  `json:"source_message_ids,omitempty"`
-	ChatID           int64    `json:"chat_id"`
-	Project          string   `json:"project"`
-	Prompt           string   `json:"prompt"`
+	ThreadID         int64   `json:"thread_id,omitempty"`
+	UpdateIDs        []int64 `json:"update_ids,omitempty"`
+	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
+	SourceMessageIDs []int64 `json:"source_message_ids,omitempty"`
+	ChatID           int64   `json:"chat_id"`
+	Project          string  `json:"project"`
+	Prompt           string  `json:"prompt"`
+	// PrefixStripped records that an alias prefix was removed when this job
+	// was routed, so editing the source message strips it the same way.
+	PrefixStripped   bool     `json:"prefix_stripped,omitempty"`
 	ReplyToMessageID int64    `json:"reply_to_message_id,omitempty"`
 	Attachments      []string `json:"attachments,omitempty"`
 	Images           []string `json:"images,omitempty"`

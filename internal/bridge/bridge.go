@@ -708,10 +708,18 @@ func mergeJobs(jobs []state.Job) state.Job {
 		return jobs[0]
 	}
 	last := jobs[len(jobs)-1]
+	prefixStripped := jobs[0].PrefixStripped
+	for _, job := range jobs[1:] {
+		if job.PrefixStripped != prefixStripped {
+			prefixStripped = false
+			break
+		}
+	}
 	merged := state.Job{
 		ChatID:           last.ChatID,
 		ThreadID:         last.ThreadID,
 		Project:          jobs[0].Project,
+		PrefixStripped:   prefixStripped,
 		ReplyToMessageID: last.ReplyToMessageID,
 	}
 	parts := make([]string, 0, len(jobs))
@@ -1404,12 +1412,12 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 	}
 }
 
-func (b *Bridge) applyInput(ctx context.Context, m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string, attachments, images []string) {
+func (b *Bridge) applyInput(ctx context.Context, m *telegram.Message, updateID int64, d *state.Data, s *scheduler, command, target, prompt string, attachments, images []string, prefixStripped bool) {
 	replyProject := func(text, project string) { b.respondToProject(m, text, project, nil) }
 	lane := d.Lanes[target]
 	switch command {
 	case "":
-		b.enqueueTask(d, s, m, updateID, target, prompt, attachments, images, "Task queued.", b.targetThread(target))
+		b.enqueueTask(d, s, m, updateID, target, prompt, attachments, images, "Task queued.", b.targetThread(target), prefixStripped)
 	case "/switch":
 		d.DefaultLane = target
 		b.respond(m, "Default project set to "+b.Config.Projects[target]+". Queued work is unchanged.", "", nil)
@@ -1467,7 +1475,7 @@ func (b *Bridge) applyInput(ctx context.Context, m *telegram.Message, updateID i
 	}
 }
 
-func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt string, attachments, images []string, ack string, threadID int64) bool {
+func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, updateID int64, project, prompt string, attachments, images []string, ack string, threadID int64, prefixStripped bool) bool {
 	lane := d.Lanes[project]
 	if lane == nil {
 		b.respond(m, "The selected project is unavailable. Use /project to select a configured project.", "", nil)
@@ -1491,6 +1499,7 @@ func (b *Bridge) enqueueTask(d *state.Data, s *scheduler, m *telegram.Message, u
 		ChatID:           m.Chat.ID,
 		Project:          project,
 		Prompt:           prompt,
+		PrefixStripped:   prefixStripped,
 		Attachments:      attachments,
 		Images:           images,
 		ThreadID:         threadID,
@@ -1523,7 +1532,7 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 		reply("Edited commands are not supported. Send the command as a new message.")
 		return
 	}
-	promptFor := func(name string) string {
+	promptFor := func(name string, prefixStripped bool) string {
 		if oneOff {
 			dest := matches(s.names, fields[1])
 			if len(dest) != 1 || dest[0] != name {
@@ -1531,7 +1540,7 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 			}
 			return oneOffPrompt(text, fields)
 		}
-		return editedPrompt(text, name, b.Config.Routing)
+		return editedPrompt(text, name, b.Config.Routing, prefixStripped)
 	}
 	for _, name := range s.names {
 		lane := d.Lanes[name]
@@ -1547,7 +1556,7 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 				replyProject("That queued command cannot be edited. Use /stop "+name+" to drop it.", name)
 				return
 			}
-			prompt := promptFor(name)
+			prompt := promptFor(name, job.PrefixStripped)
 			if prompt == "" {
 				replyProject("Keep the original project and include the revised task.", name)
 				return
@@ -1562,20 +1571,20 @@ func (b *Bridge) handleEdited(u telegram.Update, d *state.Data, s *scheduler) {
 		if lane == nil || lane.Active == nil || !jobHasMessage(*lane.Active, m.MessageID) {
 			continue
 		}
-		prompt := promptFor(name)
+		prompt := promptFor(name, lane.Active.PrefixStripped)
 		if prompt == "" {
 			replyProject("Keep the original project and include the revised task.", name)
 			return
 		}
-		b.enqueueTask(d, s, m, u.UpdateID, name, prompt, nil, nil, "Edited message queued.", lane.Active.ThreadID)
+		b.enqueueTask(d, s, m, u.UpdateID, name, prompt, nil, nil, "Edited message queued.", lane.Active.ThreadID, lane.Active.PrefixStripped)
 		return
 	}
 	reply("That message is no longer queued. Send it as a new message if needed.")
 }
 
-func editedPrompt(text, project string, routing config.Routing) string {
+func editedPrompt(text, project string, routing config.Routing, prefixStripped bool) string {
 	text = strings.TrimSpace(text)
-	if routing.Prefix {
+	if prefixStripped && routing.Prefix {
 		if alias, prompt, ok := strings.Cut(text, ":"); ok && strings.EqualFold(alias, project) {
 			return strings.TrimSpace(prompt)
 		}

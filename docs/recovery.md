@@ -5,7 +5,7 @@ advisory lock. A second bridge using the same state file fails immediately. Use
 only one listener per bot token; Telegram polling conflicts if another instance
 is already polling or a webhook is configured.
 
-State files carry `schema_version: 3`. Before migrating an older file, the
+State files carry `schema_version: 4`. Before migrating an older file, the
 bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
 never overwrites an existing backup. A file from a newer schema fails startup
 with an actionable error and is left untouched. Destination pickers expire after
@@ -30,10 +30,11 @@ of silently resuming the old conversation in the new directory.
 Inbound documents and photos live under `attachments/` beside `state_path`,
 with a `0700` directory and `0600` files. Jobs and destination choices keep the
 full attachment list plus the subset of Telegram photo paths eligible for native
-serve image attachments; schema 3 added the photo image references. Startup
-removes unreferenced regular files older than seven days; it never removes a
-file referenced by a queued, active, failed-task, or destination-picker record,
-and it never follows a symlink.
+serve image attachments; schema 3 added the photo image references, and
+schema 4 records whether an alias prefix was stripped when a job was routed.
+Startup removes unreferenced regular files older than seven days; it never
+removes a file referenced by a queued, active, failed-task, or
+destination-picker record, and it never follows a symlink.
 
 Incoming update offsets and queued tasks are persisted together before polling
 acknowledges them. The active task is persisted before launch, and its session

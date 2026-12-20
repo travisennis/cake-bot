@@ -78,6 +78,7 @@ func (b *Bridge) assistantFeedback(job state.Job, text string, buttons [][]state
 func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments, images []string) {
 	m := u.Message
 	topic := b.topicProject(m.MessageThreadID)
+	prefixStripped := false
 	var candidates []string
 	ask := func(reason string) {
 		if len(candidates) == 0 {
@@ -95,6 +96,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 				if names := matches(s.names, alias); len(names) > 0 {
 					candidates = names
 					text = strings.TrimSpace(rest)
+					prefixStripped = true
 				}
 			}
 		}
@@ -114,6 +116,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 			candidates = matches(s.names, alias)
 			if len(candidates) > 0 {
 				text = strings.TrimSpace(rest)
+				prefixStripped = true
 			}
 		}
 	}
@@ -137,7 +140,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 		b.topicDirectory(m, d, s)
 		return
 	}
-	b.applyInput(ctx, m, u.UpdateID, d, s, command, target, text, attachments, images)
+	b.applyInput(ctx, m, u.UpdateID, d, s, command, target, text, attachments, images, prefixStripped)
 }
 
 func laneSnapshot(l *state.Lane) string {
@@ -202,6 +205,6 @@ func (b *Bridge) chooseDestination(ctx context.Context, cq *telegram.CallbackQue
 		b.answerCallback(ctx, cq.ID, "Work changed.")
 		return
 	}
-	b.applyInput(ctx, m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments, choice.Images)
+	b.applyInput(ctx, m, choice.UpdateID, d, s, choice.Command, name, choice.Text, choice.Attachments, choice.Images, false)
 	b.answerCallback(ctx, cq.ID, "Selected "+name+".")
 }
