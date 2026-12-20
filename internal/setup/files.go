@@ -9,7 +9,8 @@ import (
 )
 
 // writeFileAtomic writes data beside path and renames it into place so a crash
-// cannot leave a truncated configuration or token file.
+// cannot leave a truncated configuration or token file. It syncs both the file
+// contents and the parent directory.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -36,7 +37,23 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	closeErr := d.Close()
+	if err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func removeIfExists(path string) error {
