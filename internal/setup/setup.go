@@ -133,6 +133,9 @@ func Run(opts Options, deps Deps) error {
 		if err := reportEnvironment(deps.Out, opts.Paths.EnvPath()); err != nil {
 			return err
 		}
+		if err := ensureExistingToken(opts.Paths.TokenPath, deps); err != nil {
+			return err
+		}
 		if opts.Service {
 			if err := installService(opts.Paths, deps); err != nil {
 				return err
@@ -247,6 +250,29 @@ func obtainToken(path string, deps Deps) (string, error) {
 		return "", err
 	}
 	return tokenfile.Normalize(raw)
+}
+
+func ensureExistingToken(path string, deps Deps) error {
+	_, _, err := tokenfile.Read(path)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("bot token is not ready: %w; fix the token file or pass -token-file", err)
+	}
+	raw := deps.Getenv("TELEGRAM_BOT_TOKEN")
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("bot token file %s is missing; pass -token-file or set TELEGRAM_BOT_TOKEN", path)
+	}
+	token, err := tokenfile.Normalize(raw)
+	if err != nil {
+		return fmt.Errorf("TELEGRAM_BOT_TOKEN: %w", err)
+	}
+	if err := writeFileAtomic(path, []byte(token), 0600); err != nil {
+		return fmt.Errorf("write bot token: %w", err)
+	}
+	fmt.Fprintf(deps.Out, "Wrote bot token to %s (mode 0600)\n", path)
+	return nil
 }
 
 func resolveProjects(opts Options, deps Deps) (map[string]string, string, error) {

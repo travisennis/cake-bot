@@ -68,8 +68,10 @@ alone. It then installs and starts a launchd or systemd user service. Pass
 For scripted setup, supply a readable `-token-file` (or `TELEGRAM_BOT_TOKEN`),
 plus `-owner-id`, `-project`, and `-service=false`; setup then makes no
 interactive prompts. Existing setups are repaired in place; `-force` rewrites
-the configuration. `-keep-old-binary` retains a `cake-telegram` executable
-during migration.
+the configuration. Repairing an existing setup validates the token even with
+`-service=false`; if the token file is missing and `TELEGRAM_BOT_TOKEN` is set,
+setup writes it to the token path with mode `0600`. `-keep-old-binary` retains a
+`cake-telegram` executable during migration.
 
 ## Add, remove, or move a project
 

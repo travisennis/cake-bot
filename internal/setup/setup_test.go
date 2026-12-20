@@ -871,6 +871,93 @@ func TestSetupRejectsUnsafeTokenFile(t *testing.T) {
 	}
 }
 
+func TestSetupExistingConfigRequiresTokenWithoutService(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	tg := &fakeTelegram{err: errors.New("must not call Telegram")}
+	err := Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   tg,
+		Commands:   &fakeCommands{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "-token-file") {
+		t.Fatalf("error = %v, want missing token with -token-file hint", err)
+	}
+	if tg.verifyCalls != 0 || tg.ownerCalls != 0 {
+		t.Fatal("existing configuration contacted Telegram")
+	}
+}
+
+func TestSetupExistingConfigWritesEnvTokenWithoutService(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	tg := &fakeTelegram{err: errors.New("must not call Telegram")}
+	var out strings.Builder
+	err := Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        &out,
+		Getenv:     func(string) string { return "  123:env-token\n" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   tg,
+		Commands:   &fakeCommands{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg.verifyCalls != 0 || tg.ownerCalls != 0 {
+		t.Fatal("existing configuration contacted Telegram")
+	}
+	data, err := os.ReadFile(paths.TokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "123:env-token" {
+		t.Fatalf("token = %q", data)
+	}
+	info, err := os.Stat(paths.TokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("token mode = %v, want 0600", info.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "Wrote bot token") || strings.Contains(out.String(), "123:env-token") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestSetupExistingConfigRejectsUnsafeTokenWithoutService(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "123:other" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   &fakeTelegram{err: errors.New("must not call Telegram")},
+		Commands:   &fakeCommands{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("error = %v, want mode 0600 refusal", err)
+	}
+	data, err := os.ReadFile(paths.TokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "123:existing" {
+		t.Fatalf("unsafe token was overwritten: %q", data)
+	}
+}
+
 func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
@@ -914,6 +1001,9 @@ func TestSetupWarnsOnLegacyCompactionConfig(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
 	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(paths.ConfigPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1059,6 +1149,9 @@ func TestSetupRejectsStaleCakeBinaryAndRepairsWithFlag(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
 	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Load(paths.ConfigPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1106,6 +1199,9 @@ func TestSetupCreatesAndSecuresEnvironmentFile(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()
 	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	deps := Deps{
 		Out:        io.Discard,
 		Getenv:     func(string) string { return "" },
