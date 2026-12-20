@@ -408,7 +408,7 @@ const envTemplate = `# cake-bot service environment
 `
 
 func ensureEnvFile(path string, out io.Writer) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := writeFileAtomic(path, []byte(envTemplate), 0600); err != nil {
 			return fmt.Errorf("create environment file: %w", err)
@@ -418,6 +418,9 @@ func ensureEnvFile(path string, out io.Writer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("environment file is a symlink: %s", path)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("environment file is not a regular file: %s", path)

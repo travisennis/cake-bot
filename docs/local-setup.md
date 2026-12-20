@@ -139,12 +139,13 @@ $EDITOR "${XDG_CONFIG_HOME:-$HOME/.config}/cake-bot/env"
 chmod 600 "${XDG_CONFIG_HOME:-$HOME/.config}/cake-bot/env"
 ```
 
-The file is created at mode `0600`; `-check` rejects a looser mode. Blank lines
-and `#` comments are ignored. Matching outer quotes are removed and `$` is not
-expanded. The bridge itself does not use this file. `TELEGRAM_BOT_TOKEN` and
-`CAKE_INTERACTION_CHANNEL` are removed from cake's child environment even if
-present. The bot token stays in `bot-token` or the source passed to
-`-token-file`. See [service.md](service.md#service-environment) for details.
+The file is created at mode `0600`; it must be a regular file, not a symlink,
+and `-check` rejects a looser mode. Blank lines and `#` comments are ignored.
+Matching outer quotes are removed and `$` is not expanded. The bridge itself
+does not use this file. `TELEGRAM_BOT_TOKEN` and `CAKE_INTERACTION_CHANNEL` are
+removed from cake's child environment even if present. The bot token stays in
+`bot-token` or the source passed to `-token-file`. See
+[service.md](service.md#service-environment) for details.
 
 ## Verify
 

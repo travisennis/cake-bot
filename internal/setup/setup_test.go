@@ -958,6 +958,40 @@ func TestSetupExistingConfigRejectsUnsafeTokenWithoutService(t *testing.T) {
 	}
 }
 
+func TestSetupRejectsSymlinkEnvFile(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	projectDir := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, projectDir)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "real-env")
+	if err := os.WriteFile(target, []byte("SECRET=value\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, paths.EnvPath()); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	err := Run(Options{Paths: paths, Service: false}, Deps{
+		Out:        io.Discard,
+		Getenv:     func(string) string { return "" },
+		Getwd:      func() (string, error) { return projectDir, nil },
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		Telegram:   &fakeTelegram{err: errors.New("must not call Telegram")},
+		Commands:   &fakeCommands{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("error = %v, want symlink refusal", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0644 {
+		t.Fatalf("symlink target mode = %v, want unchanged 0644", info.Mode().Perm())
+	}
+}
+
 func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()

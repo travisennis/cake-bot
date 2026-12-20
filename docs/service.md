@@ -86,11 +86,11 @@ chmod 600 "${XDG_CONFIG_HOME:-$HOME/.config}/cake-bot/env"
 cake-bot service restart
 ```
 
-The file is created with mode `0600`; `-check` rejects a looser mode and `setup`
-or `service install` tightens it to `0600` with a message. Blank lines and lines
-beginning with `#` are ignored. Leading and trailing whitespace is trimmed from
-values, matching outer single or double quotes are removed, and `$` is not
-expanded.
+The file is created with mode `0600` and must be a regular file, not a symlink.
+`-check` rejects a looser mode and `setup` or `service install` tightens it to
+`0600` with a message. Blank lines and lines beginning with `#` are ignored.
+Leading and trailing whitespace is trimmed from values, matching outer single
+or double quotes are removed, and `$` is not expanded.
 
 The bridge itself does not use this file. `TELEGRAM_BOT_TOKEN` and
 `CAKE_INTERACTION_CHANNEL` placed there are removed from cake's child

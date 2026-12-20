@@ -250,6 +250,18 @@ func TestMissingOrLooseFilesFail(t *testing.T) {
 		}, check: "token", want: "symlink"},
 		{name: "missing env", mutate: func(f *fixture) { os.Remove(f.paths.EnvPath()) }, check: "env", want: "missing"},
 		{name: "loose env", mutate: func(f *fixture) { os.Chmod(f.paths.EnvPath(), 0644) }, check: "env", want: "0600"},
+		{name: "symlink env", mutate: func(f *fixture) {
+			target := filepath.Join(f.t.TempDir(), "real-env")
+			if err := os.WriteFile(target, []byte("SECRET=value\n"), 0600); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.Remove(f.paths.EnvPath()); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.Symlink(target, f.paths.EnvPath()); err != nil {
+				f.t.Skipf("symlinks unavailable: %v", err)
+			}
+		}, check: "env", want: "symlink"},
 		{name: "missing state", mutate: func(f *fixture) { os.Remove(f.paths.StatePath) }, check: "state", want: "missing"},
 		{name: "loose state", mutate: func(f *fixture) { os.Chmod(f.paths.StatePath, 0644) }, check: "state", want: "0600"},
 		{name: "future state", mutate: func(f *fixture) { os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":5}`), 0600) }, check: "state", want: "newer than supported"},

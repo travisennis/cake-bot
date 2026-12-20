@@ -71,6 +71,22 @@ func TestLoadRejectsNonRegularFile(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real-env")
+	if err := os.WriteFile(target, []byte("SECRET=value\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "env")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, _, err := Load(link)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestParseRejectsMalformedEntriesWithoutEchoingValues(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -22,13 +23,16 @@ var keyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Load reads a private environment file. A missing file is not an error: it
 // returns exists=false so old installations remain valid. A file that exists
-// must be a regular file with no group or other permissions.
+// must be a regular file, not a symlink, with no group or other permissions.
 func Load(path string) (entries []string, exists bool, err error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, false, fmt.Errorf("%s is a symlink; the environment file must be a regular file", path)
+		}
 		return nil, false, err
 	}
 	defer f.Close()
