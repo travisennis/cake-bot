@@ -356,3 +356,18 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 		t.Fatalf("error = %v, want unknown field rejection", err)
 	}
 }
+
+func TestLoadRejectsReservedAliases(t *testing.T) {
+	for _, alias := range []string{"all", "ALL", "-notes"} {
+		t.Run(alias, func(t *testing.T) {
+			path := writeConfigForTest(t, Config{
+				OwnerID:        123,
+				Projects:       map[string]string{alias: t.TempDir()},
+				DefaultProject: alias,
+			})
+			if _, err := Load(path); err == nil {
+				t.Fatalf("accepted reserved alias %q", alias)
+			}
+		})
+	}
+}

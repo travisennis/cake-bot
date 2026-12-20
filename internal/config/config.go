@@ -12,6 +12,23 @@ import (
 	"strings"
 )
 
+var projectAliasPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// ValidateProjectAlias rejects aliases that collide with command syntax or
+// cannot be passed as a plain argument.
+func ValidateProjectAlias(alias string) error {
+	if !projectAliasPattern.MatchString(alias) {
+		return fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
+	}
+	if strings.EqualFold(alias, "all") {
+		return fmt.Errorf("project alias %q is reserved; /stop all and /resume all use it", alias)
+	}
+	if strings.HasPrefix(alias, "-") {
+		return fmt.Errorf("project alias %q must not start with -", alias)
+	}
+	return nil
+}
+
 type Config struct {
 	OwnerID        int64             `json:"owner_id"`
 	Projects       map[string]string `json:"projects"`
@@ -128,7 +145,6 @@ func (c *Config) Validate() error {
 	if len(c.Projects) == 0 {
 		return errors.New("configure at least one project")
 	}
-	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	aliases := make([]string, 0, len(c.Projects))
 	for name := range c.Projects {
 		aliases = append(aliases, name)
@@ -136,8 +152,8 @@ func (c *Config) Validate() error {
 	sort.Strings(aliases)
 	resolvedPaths := make(map[string]string, len(aliases))
 	for i, name := range aliases {
-		if !valid.MatchString(name) {
-			return fmt.Errorf("invalid project alias %q", name)
+		if err := ValidateProjectAlias(name); err != nil {
+			return err
 		}
 		for _, other := range aliases[:i] {
 			if strings.EqualFold(other, name) {

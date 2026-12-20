@@ -8,15 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/state"
 )
-
-var projectAliasPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 // ProjectInfo is one configured project for `cake-bot project list`.
 type ProjectInfo struct {
@@ -146,7 +143,7 @@ func (m ProjectManager) Add(opts AddOptions) error {
 			return fmt.Errorf("project alias %q already points to %s, not %s", alias, existing, projectRoot)
 		}
 	} else {
-		if err := validateProjectAlias(alias); err != nil {
+		if err := config.ValidateProjectAlias(alias); err != nil {
 			return err
 		}
 		for name, path := range cfg.Projects {
@@ -477,19 +474,6 @@ func (m ProjectManager) resolveCake(candidate string) (string, error) {
 		return "", fmt.Errorf("cake executable %q not found: %w", candidate, err)
 	}
 	return filepath.Abs(path)
-}
-
-func validateProjectAlias(alias string) error {
-	if !projectAliasPattern.MatchString(alias) {
-		return fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
-	}
-	if strings.EqualFold(alias, "all") {
-		return fmt.Errorf("project alias %q is reserved; /stop all and /resume all use it", alias)
-	}
-	if strings.HasPrefix(alias, "-") {
-		return fmt.Errorf("project alias %q must not start with -", alias)
-	}
-	return nil
 }
 
 func canonicalProjectDir(path string) (string, error) {

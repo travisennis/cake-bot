@@ -290,7 +290,7 @@ func resolveProjects(opts Options, deps Deps) (map[string]string, string, error)
 		if alias == "" {
 			alias = sanitizeAlias(filepath.Base(resolved))
 		}
-		if err := validateProjectAlias(alias); err != nil {
+		if err := config.ValidateProjectAlias(alias); err != nil {
 			return nil, "", err
 		}
 		if _, exists := projects[alias]; exists {
