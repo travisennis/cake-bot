@@ -724,6 +724,37 @@ func TestStateProjectChecks(t *testing.T) {
 	}
 }
 
+func TestStateOwnerMismatchFailsDoctor(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.paths.StatePath, []byte(`{"schema_version":3,"owner_id":99,"sessions":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := f.report()
+	check, ok := findCheck(report, "state owner")
+	if !ok || check.Status != StatusError {
+		t.Fatalf("state owner check = %+v, found %t", check, ok)
+	}
+	for _, want := range []string{"99", "42", "startup will refuse", "state_path", "owner_id"} {
+		if !strings.Contains(check.Detail, want) {
+			t.Fatalf("state owner detail = %q, want %q", check.Detail, want)
+		}
+	}
+	if !report.Failed() {
+		t.Fatal("owner mismatch did not fail doctor")
+	}
+
+	for _, owner := range []int64{0, 42} {
+		f := newFixture(t)
+		stateData := fmt.Sprintf(`{"schema_version":3,"owner_id":%d,"sessions":{}}`, owner)
+		if err := os.WriteFile(f.paths.StatePath, []byte(stateData), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := findCheck(f.report(), "state owner"); ok {
+			t.Fatalf("owner %d should not report an owner mismatch", owner)
+		}
+	}
+}
+
 func TestNetworkCheckIsOptIn(t *testing.T) {
 	f := newFixture(t)
 	calls := 0

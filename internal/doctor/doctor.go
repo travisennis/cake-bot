@@ -179,6 +179,9 @@ func addStateProjectChecks(report *Report, cfg config.Config) {
 	if err != nil || !exists {
 		return
 	}
+	if data.OwnerID != 0 && data.OwnerID != cfg.OwnerID {
+		report.add("state owner", StatusError, "saved owner %d differs from configured owner %d; startup will refuse; use a separate state_path or restore owner_id", data.OwnerID, cfg.OwnerID)
+	}
 	ordered := data.ProjectNames()
 	sort.Strings(ordered)
 	for _, name := range ordered {

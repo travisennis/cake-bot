@@ -163,7 +163,9 @@ environment-file permissions and sizes, cake resolution, state parsing and
 permissions, and service status. A legacy top-level `compaction` object is a
 warning, not an error. It compares saved project state
 with the configuration: an idle removed project is a retirement warning, while
-unfinished work or a moved path is an error that startup would also refuse. For
+unfinished work or a moved path is an error that startup would also refuse. A
+saved `owner_id` that differs from the configured owner is also an error
+because startup refuses it; use a separate `state_path` or restore `owner_id`. For
 projects with a `.cake` directory it runs `cake trust --status` and reports
 untrusted, changed, or invalid snapshots; when the Telegram interaction hook is
 installed it checks the hook files, registration, versions in `hooks.json` and
