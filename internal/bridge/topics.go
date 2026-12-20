@@ -239,6 +239,8 @@ func (b *Bridge) topicDirectory(m *telegram.Message, d *state.Data, s *scheduler
 	for _, name := range s.names {
 		btn := state.Button{Text: name + " · " + laneStatus(d.Lanes[name])}
 		if id := d.Topics[name]; id > 0 && b.topicBot != "" {
+			// Telegram documents private-chat topic links as
+			// https://t.me/<bot_username>/<message_thread_id>.
 			btn.URL = fmt.Sprintf("https://t.me/%s/%d", b.topicBot, id)
 		} else {
 			btn.CallbackData = projectKey(name)
