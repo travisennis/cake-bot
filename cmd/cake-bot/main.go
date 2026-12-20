@@ -351,6 +351,7 @@ func printUsage(w io.Writer) {
   cake-bot logs [flags]     tail the installed service log
   cake-bot doctor [flags]   validate an installed bridge (offline by default)
   cake-bot version          print the build version
+  cake-bot help             print this command list
 
 Run "cake-bot -help" for bridge flags, or "cake-bot setup -help" for setup flags.`)
 }

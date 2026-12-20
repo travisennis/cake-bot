@@ -48,6 +48,7 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
 | `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow, `-config` for another installation) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print the build version |
+| `cake-bot help` | Print the command list |
 
 ## First run
 

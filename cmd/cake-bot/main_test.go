@@ -143,6 +143,16 @@ func TestPrintVersion(t *testing.T) {
 	}
 }
 
+func TestPrintUsageListsHelp(t *testing.T) {
+	var out bytes.Buffer
+	printUsage(&out)
+	for _, want := range []string{"cake-bot help", "cake-bot logs", "cake-bot doctor"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("usage = %q, want %q", out.String(), want)
+		}
+	}
+}
+
 func TestInjectedBinaryVersionWins(t *testing.T) {
 	old := binaryVersion
 	binaryVersion = "0.1.0"

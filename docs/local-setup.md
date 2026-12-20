@@ -205,6 +205,7 @@ so it is opt-in. Use `-config` or `-token-file` to inspect another installation.
 | `cake-bot logs` | Tail the installed service log (`-n` lines, `-f` to follow, `-config` for another installation) |
 | `cake-bot migrate` | Upgrade a `cake-telegram` installation |
 | `cake-bot version` | Print version, revision, and modified state |
+| `cake-bot help` | Print the command list |
 | `cake-bot doctor -json` | Print the doctor report as stable JSON |
 | `cake-bot doctor -network` | Add a Telegram `getMe` identity check |
 | `-project alias=/path` | Add a project; repeatable; defaults to the current directory |
