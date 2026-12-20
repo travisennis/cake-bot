@@ -22,6 +22,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/setup"
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/tokenfile"
 )
 
 type Status string
@@ -516,7 +517,12 @@ func addTokenCheck(report *Report, opts Options) (string, bool) {
 	if opts.TokenFile != "" {
 		return inspectTokenFile(report, opts.TokenFile, "token")
 	}
-	if token := strings.TrimSpace(opts.Getenv("TELEGRAM_BOT_TOKEN")); token != "" {
+	if raw := strings.TrimSpace(opts.Getenv("TELEGRAM_BOT_TOKEN")); raw != "" {
+		token, err := tokenfile.Normalize(raw)
+		if err != nil {
+			report.add("token", StatusError, "TELEGRAM_BOT_TOKEN: %v", err)
+			return "", false
+		}
 		report.add("token", StatusOK, "TELEGRAM_BOT_TOKEN is set (value not shown)")
 		return token, true
 	}
@@ -524,52 +530,16 @@ func addTokenCheck(report *Report, opts Options) (string, bool) {
 }
 
 func inspectTokenFile(report *Report, path, name string) (string, bool) {
-	info, err := os.Stat(path)
+	token, info, err := tokenfile.Read(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			report.add(name, StatusError, "%s is missing; run cake-bot setup or set TELEGRAM_BOT_TOKEN", path)
 		} else {
-			report.add(name, StatusError, "%s: %v", path, err)
+			report.add(name, StatusError, "%s", err)
 		}
 		return "", false
 	}
-	detail := fmt.Sprintf("%s (mode %04o, %d bytes)", path, info.Mode().Perm(), info.Size())
-	if !info.Mode().IsRegular() {
-		report.add(name, StatusError, "%s is not a regular file", path)
-		return "", false
-	}
-	if info.Mode().Perm()&0077 != 0 {
-		report.add(name, StatusError, "%s has mode %04o; the token file must be 0600 or stricter", path, info.Mode().Perm())
-		return "", false
-	}
-	if info.Size() == 0 || info.Size() > 4096 {
-		report.add(name, StatusError, "%s is empty or larger than 4096 bytes", path)
-		return "", false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		report.add(name, StatusError, "%s: %v", path, err)
-		return "", false
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, 4097))
-	closeErr := f.Close()
-	if readErr == nil {
-		readErr = closeErr
-	}
-	if readErr != nil {
-		report.add(name, StatusError, "%s: %v", path, readErr)
-		return "", false
-	}
-	if len(data) > 4096 {
-		report.add(name, StatusError, "%s is larger than 4096 bytes", path)
-		return "", false
-	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		report.add(name, StatusError, "%s is empty", path)
-		return "", false
-	}
-	report.add(name, StatusOK, "%s", detail)
+	report.add(name, StatusOK, "%s (mode %04o, %d bytes)", path, info.Mode.Perm(), info.Size)
 	return token, true
 }
 

@@ -257,11 +257,12 @@ configuration, reading the token, or running cake. A release binary reports the
 tag; a local build reports its module version, which may be `(devel)`.
 
 A token can alternatively come from `TELEGRAM_BOT_TOKEN`; `-token-file` takes
-precedence and requires private file permissions. When neither is set, the
-bridge tries `bot-token` next to the configuration, so `cake-bot -check-bot`
-works against the installed token by default. The token is never printed, and
-that environment variable is removed from cake's child environment. Keep the
-token file out of project directories and do not ask cake to read it.
+precedence and requires a private regular file (not a symlink) with mode `0600`
+or stricter and at most 4096 bytes. When neither is set, the bridge tries
+`bot-token` next to the configuration, so `cake-bot -check-bot` works against
+the installed token by default. The token is never printed, and that environment
+variable is removed from cake's child environment. Keep the token file out of
+project directories and do not ask cake to read it.
 
 ## Troubleshooting
 
@@ -276,6 +277,8 @@ token file out of project directories and do not ask cake to read it.
   `pmset -g assertions | grep caffeinate` confirms the sleep assertion.
 - Configuration moved: rerun `cake-bot service install` so the generated
   service file points at the new paths.
-- A token file or environment file with loose permissions is rejected at
-  startup. `setup` and `service install` can tighten the `env` file; `doctor`
-  reports a loose state file. Fix either with `chmod 600` and restart.
+- A token file that is a symlink, a non-regular file, empty, larger than 4096
+  bytes, or has loose permissions is rejected. A loose `env` file is also
+  rejected at startup. `setup` and `service install` can tighten the `env`
+  file; `doctor` reports a loose state file. Fix the token or env file with
+  `chmod 600` (replace a symlinked token file with a regular file) and restart.

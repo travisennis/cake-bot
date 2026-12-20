@@ -11,6 +11,7 @@ import (
 
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/envfile"
+	"github.com/travisennis/cake-bot/internal/tokenfile"
 )
 
 // Service installs and controls the per-user background service. It delegates
@@ -41,7 +42,7 @@ func (s Service) Install(binary, configPath, tokenPath string) error {
 	} else {
 		config.WriteWarnings(s.out(), warnings)
 	}
-	if err := checkTokenFile(tokenPath); err != nil {
+	if err := tokenfile.Validate(tokenPath); err != nil {
 		return fmt.Errorf("bot token is not ready: %w; run cake-bot setup first", err)
 	}
 	if err := ensureEnvFile(s.Paths.EnvPath(), s.out()); err != nil {
@@ -262,23 +263,6 @@ func (s Service) out() io.Writer {
 		return io.Discard
 	}
 	return s.Out
-}
-
-func checkTokenFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	if info.Mode().Perm()&0077 != 0 {
-		return fmt.Errorf("%s must have mode 0600 or stricter", path)
-	}
-	if info.Size() == 0 || info.Size() > 4096 {
-		return fmt.Errorf("%s is empty or too large", path)
-	}
-	return nil
 }
 
 func commandFailure(action string, out []byte, err error) error {

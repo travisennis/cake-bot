@@ -14,6 +14,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/envfile"
 	"github.com/travisennis/cake-bot/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/tokenfile"
 )
 
 // Project is one alias and directory written to the configuration.
@@ -226,36 +227,26 @@ func Run(opts Options, deps Deps) error {
 }
 
 func obtainToken(path string, deps Deps) (string, error) {
-	if data, err := os.ReadFile(path); err == nil {
-		token := strings.TrimSpace(string(data))
-		if token == "" {
-			return "", fmt.Errorf("token file is empty: %s", path)
-		}
+	token, _, err := tokenfile.Read(path)
+	if err == nil {
 		return token, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	}
+	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if token := strings.TrimSpace(deps.Getenv("TELEGRAM_BOT_TOKEN")); token != "" {
-		return token, nil
+	if raw := deps.Getenv("TELEGRAM_BOT_TOKEN"); strings.TrimSpace(raw) != "" {
+		return tokenfile.Normalize(raw)
 	}
-	var token string
-	var err error
+	var raw string
 	if deps.ReadSecret != nil {
-		token, err = deps.ReadSecret("Bot token: ")
+		raw, err = deps.ReadSecret("Bot token: ")
 	} else {
-		token, err = readLine(deps.In, deps.Out, "Bot token: ")
+		raw, err = readLine(deps.In, deps.Out, "Bot token: ")
 	}
 	if err != nil {
 		return "", err
 	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return "", errors.New("bot token is required")
-	}
-	if len(token) > 4096 {
-		return "", errors.New("bot token is too large")
-	}
-	return token, nil
+	return tokenfile.Normalize(raw)
 }
 
 func resolveProjects(opts Options, deps Deps) (map[string]string, string, error) {

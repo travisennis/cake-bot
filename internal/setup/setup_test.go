@@ -821,6 +821,56 @@ func TestSetupMigratesAndInstallsService(t *testing.T) {
 	}
 }
 
+func TestSetupRejectsUnsafeTokenFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*testing.T, Paths)
+		want  string
+	}{
+		{name: "loose mode", setup: func(t *testing.T, paths Paths) {
+			if err := os.WriteFile(paths.TokenPath, []byte("123:token"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "0600"},
+		{name: "symlink", setup: func(t *testing.T, paths Paths) {
+			target := filepath.Join(t.TempDir(), "real-token")
+			if err := os.WriteFile(target, []byte("123:token"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, paths.TokenPath); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+		}, want: "symlink"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			paths := testPaths(t, "darwin")
+			if err := os.MkdirAll(paths.ConfigDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, paths)
+			tg := &fakeTelegram{err: errors.New("must not call Telegram")}
+			err := Run(Options{Paths: paths, Service: false}, Deps{
+				Out:        io.Discard,
+				Getenv:     func(string) string { return "" },
+				Getwd:      func() (string, error) { return t.TempDir(), nil },
+				Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+				Telegram:   tg,
+				Commands:   &fakeCommands{},
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+			if tg.verifyCalls != 0 || tg.ownerCalls != 0 {
+				t.Fatal("unsafe token file reached Telegram verification")
+			}
+			if _, statErr := os.Stat(paths.ConfigPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("configuration written after token validation failed")
+			}
+		})
+	}
+}
+
 func TestSetupPreservesExistingConfiguration(t *testing.T) {
 	paths := testPaths(t, "darwin")
 	projectDir := t.TempDir()

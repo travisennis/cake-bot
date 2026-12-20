@@ -28,6 +28,7 @@ import (
 	"github.com/travisennis/cake-bot/internal/setup"
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
+	"github.com/travisennis/cake-bot/internal/tokenfile"
 )
 
 func main() {
@@ -130,37 +131,26 @@ func runBridge() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
-	tokenPath := *tokenFile
-	if tokenPath == "" && !*check && token == "" {
-		if info, err := os.Stat(defaultTokenPath); err == nil && info.Mode().IsRegular() {
-			tokenPath = defaultTokenPath
-		}
-	}
-	if tokenPath != "" && !*check {
-		f, err := os.Open(tokenPath)
+	if token != "" && !*check {
+		var err error
+		token, err = tokenfile.Normalize(token)
 		if err != nil {
-			return fmt.Errorf("cannot open bot token file %s: %w", tokenPath, err)
-		}
-		info, err := f.Stat()
-		if err != nil {
-			f.Close()
 			return err
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			f.Close()
-			return fmt.Errorf("bot token file %s must be a regular file with mode 0600 or stricter", tokenPath)
-		}
-		data, err := io.ReadAll(io.LimitReader(f, 4097))
-		f.Close()
+	}
+	tokenPath := *tokenFile
+	if tokenPath != "" && !*check {
+		loaded, _, err := tokenfile.Read(tokenPath)
 		if err != nil {
-			return fmt.Errorf("read bot token file %s: %w", tokenPath, err)
+			return fmt.Errorf("bot token file: %w", err)
 		}
-		if len(data) > 4096 {
-			return fmt.Errorf("bot token file %s is too large", tokenPath)
-		}
-		token = strings.TrimSpace(string(data))
-		if token == "" {
-			return fmt.Errorf("bot token file %s is empty", tokenPath)
+		token = loaded
+	} else if tokenPath == "" && !*check && token == "" {
+		loaded, _, err := tokenfile.Read(defaultTokenPath)
+		if err == nil {
+			token = loaded
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("bot token file: %w", err)
 		}
 	}
 	if *checkBot {

@@ -236,6 +236,18 @@ func TestMissingOrLooseFilesFail(t *testing.T) {
 	}{
 		{name: "missing token", mutate: func(f *fixture) { os.Remove(f.paths.TokenPath) }, check: "token", want: "missing"},
 		{name: "loose token", mutate: func(f *fixture) { os.Chmod(f.paths.TokenPath, 0644) }, check: "token", want: "0600"},
+		{name: "symlink token", mutate: func(f *fixture) {
+			target := filepath.Join(f.t.TempDir(), "real-token")
+			if err := os.WriteFile(target, []byte(testToken), 0600); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.Remove(f.paths.TokenPath); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.Symlink(target, f.paths.TokenPath); err != nil {
+				f.t.Skipf("symlinks unavailable: %v", err)
+			}
+		}, check: "token", want: "symlink"},
 		{name: "missing env", mutate: func(f *fixture) { os.Remove(f.paths.EnvPath()) }, check: "env", want: "missing"},
 		{name: "loose env", mutate: func(f *fixture) { os.Chmod(f.paths.EnvPath(), 0644) }, check: "env", want: "0600"},
 		{name: "missing state", mutate: func(f *fixture) { os.Remove(f.paths.StatePath) }, check: "state", want: "missing"},
