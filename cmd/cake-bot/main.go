@@ -117,7 +117,7 @@ func runBridge() error {
 		return errors.New("configuration path is empty; use -config")
 	}
 	envPath := filepath.Join(filepath.Dir(*path), "env")
-	defaultTokenPath := filepath.Join(filepath.Dir(*path), "bot-token")
+	defaultTokenPath := resolveTokenPath(*path, "")
 	if *showConfig {
 		cfg, warnings, err := config.LoadWithWarnings(*path)
 		if err != nil {
@@ -250,6 +250,15 @@ func runBridge() error {
 
 func missingTokenError(defaultPath string) error {
 	return fmt.Errorf("no bot token: set TELEGRAM_BOT_TOKEN or pass -token-file (default %s)", defaultPath)
+}
+
+// resolveTokenPath uses an explicit token file or the default beside the
+// configuration, matching the bridge and doctor.
+func resolveTokenPath(configPath, tokenFile string) string {
+	if tokenFile != "" {
+		return tokenFile
+	}
+	return filepath.Join(filepath.Dir(configPath), "bot-token")
 }
 
 func printBotInfo(w io.Writer, info telegram.BotInfo) {
@@ -481,7 +490,7 @@ func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(os.Stdout)
 	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
-	tokenPath := fs.String("token-file", paths.TokenPath, "private bot token file")
+	tokenPath := fs.String("token-file", "", "private bot token file; defaults to the file beside the configuration")
 	ownerID := fs.Int64("owner-id", 0, "Telegram numeric user ID; discover with /start when omitted")
 	defaultProject := fs.String("default-project", "", "default project alias (first project when omitted)")
 	cakeBinary := fs.String("cake", "", "cake executable name or path (resolved with PATH)")
@@ -500,7 +509,7 @@ func runSetup(args []string) error {
 		return err
 	}
 	paths.ConfigPath = *configPath
-	paths.TokenPath = *tokenPath
+	paths.TokenPath = resolveTokenPath(paths.ConfigPath, *tokenPath)
 	deps := setup.Deps{
 		Out:        os.Stdout,
 		In:         os.Stdin,
@@ -586,7 +595,7 @@ func runDoctor(args []string) error {
 		return err
 	}
 	paths.ConfigPath = *configPath
-	paths.TokenPath = filepath.Join(filepath.Dir(paths.ConfigPath), "bot-token")
+	paths.TokenPath = resolveTokenPath(paths.ConfigPath, "")
 	report := doctor.Run(doctor.Options{
 		Paths:     paths,
 		TokenFile: *tokenPath,
@@ -648,7 +657,7 @@ func runService(args []string) error {
 	fs := flag.NewFlagSet("service "+action, flag.ContinueOnError)
 	fs.SetOutput(os.Stdout)
 	configPath := fs.String("config", paths.ConfigPath, "configuration JSON path")
-	tokenPath := fs.String("token-file", paths.TokenPath, "private bot token file")
+	tokenPath := fs.String("token-file", "", "private bot token file; defaults to the file beside the configuration")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -659,7 +668,7 @@ func runService(args []string) error {
 		return err
 	}
 	paths.ConfigPath = *configPath
-	paths.TokenPath = *tokenPath
+	paths.TokenPath = resolveTokenPath(paths.ConfigPath, *tokenPath)
 	service := setup.Service{
 		Paths:    paths,
 		Commands: setup.ExecCommands{},

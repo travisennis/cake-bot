@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"strings"
@@ -322,5 +323,14 @@ func TestProjectFlags(t *testing.T) {
 	}
 	if err := projects.Set("cake="); err == nil {
 		t.Fatal("expected an empty path error")
+	}
+}
+
+func TestResolveTokenPathDefaultsBesideConfig(t *testing.T) {
+	if got, want := resolveTokenPath("/tmp/custom/config.json", ""), filepath.Join("/tmp/custom", "bot-token"); got != want {
+		t.Fatalf("default token path = %q, want %q", got, want)
+	}
+	if got := resolveTokenPath("/tmp/custom/config.json", "/secret/bot-token"); got != "/secret/bot-token" {
+		t.Fatalf("explicit token path = %q", got)
 	}
 }
