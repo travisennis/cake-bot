@@ -43,7 +43,7 @@ while IFS= read -r line; do
         printf '{"type":"compaction_start","session_id":"serve-session","task_id":"task-%s","checkpoint_id":"cp-1","trigger":"threshold","estimated_before_tokens":120000,"context_window":200000}\n' "$n"
         sleep 0.02
         printf '{"type":"compaction","checkpoint_id":"cp-1","session_id":"serve-session","task_id":"task-%s","trigger":"threshold","summary":"SECRET COMPACTION SUMMARY","estimated_input":{"before_tokens":120000,"after_tokens":24000,"basis":"measured_usage"},"summary_usage":{"input_tokens":1200,"cached_tokens":900,"output_tokens":100,"reasoning_tokens":10,"total_tokens":1300},"summary_time_ms":250,"model":{"model":"provider/model","model_config":"deepseek-flash-max"}}\n' "$n"
-        printf '{"type":"compaction_end","session_id":"serve-session","task_id":"task-%s","checkpoint_id":"cp-1","trigger":"threshold","status":"committed","estimated_before_tokens":120000,"estimated_after_tokens":24000,"basis":"measured_usage","retired_count":8,"retained_count":3}\n' "$n"
+        printf '{"type":"compaction_end","session_id":"serve-session","task_id":"task-%s","checkpoint_id":"cp-1","trigger":"threshold","status":"committed","estimated_before_tokens":120000,"estimated_after_tokens":24000,"basis":"measured_usage","retired_count":8,"retained_count":3,"elapsed_ms":777}\n' "$n"
       fi
       printf '{"type":"message","role":"assistant","content":"reply %s"}\n' "$n"
       printf '{"type":"task_complete","session_id":"serve-session","task_id":"task-%s","subtype":"success","is_error":false,"result":"final %s","duration_ms":1200,"turn_count":1,"tool_call_count":0,"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}\n' "$n" "$n"
@@ -95,10 +95,10 @@ done
 		t.Fatalf("compactions = %+v", first.Compactions)
 	}
 	comp := first.Compactions[0]
-	if comp.Status != "committed" || comp.Trigger != "threshold" || comp.BeforeTokens != 120000 || comp.AfterTokens != 24000 || comp.RetainedCount != 3 || comp.RetiredCount != 8 || comp.Basis != "measured_usage" || comp.CachedTokens != 900 || comp.SummaryTimeMS != 250 || comp.Model != "provider/model" || comp.ModelConfig != "deepseek-flash-max" || comp.DurationMS == 0 {
+	if comp.Status != "committed" || comp.Trigger != "threshold" || comp.BeforeTokens != 120000 || comp.AfterTokens != 24000 || comp.RetainedCount != 3 || comp.RetiredCount != 8 || comp.Basis != "measured_usage" || comp.CachedTokens != 900 || comp.SummaryTimeMS != 250 || comp.Model != "provider/model" || comp.ModelConfig != "deepseek-flash-max" || comp.DurationMS != 777 {
 		t.Fatalf("compaction = %+v", comp)
 	}
-	if len(progress) != 2 || !progress[0].Active || progress[0].BeforeTokens != 120000 || progress[1].Active || progress[1].Status != "committed" || progress[1].AfterTokens != 24000 {
+	if len(progress) != 2 || !progress[0].Active || progress[0].BeforeTokens != 120000 || progress[1].Active || progress[1].Status != "committed" || progress[1].AfterTokens != 24000 || progress[1].DurationMS != 777 {
 		t.Fatalf("progress = %+v", progress)
 	}
 	if strings.Contains(strings.Join(assistants, ""), "SECRET COMPACTION SUMMARY") {

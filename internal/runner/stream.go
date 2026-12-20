@@ -142,6 +142,7 @@ type wireFrame struct {
 	RetainedCount         int                 `json:"retained_count"`
 	Basis                 string              `json:"basis"`
 	FailureClass          string              `json:"failure_class"`
+	ElapsedMS             uint64              `json:"elapsed_ms"`
 	SummaryTimeMS         uint64              `json:"summary_time_ms"`
 	SummaryUsage          *summaryUsageRecord `json:"summary_usage"`
 }
@@ -273,7 +274,11 @@ func (s *streamState) handle(f *wireFrame, now time.Time) error {
 					detail = string(f.Error)
 				}
 			}
-			s.result.Err = fmt.Errorf("cake task failed (%s): %s", f.Subtype, detail)
+			if strings.TrimSpace(detail) == "" {
+				s.result.Err = fmt.Errorf("cake task failed (%s)", f.Subtype)
+			} else {
+				s.result.Err = fmt.Errorf("cake task failed (%s): %s", f.Subtype, detail)
+			}
 		}
 	case "compaction_start", "compaction", "compaction_end":
 		return s.handleCompaction(f, now)
@@ -349,6 +354,7 @@ func (s *streamState) handleCompaction(f *wireFrame, now time.Time) error {
 			Reason:        f.Reason,
 			FailureClass:  f.FailureClass,
 			SummaryTimeMS: f.SummaryTimeMS,
+			DurationMS:    f.ElapsedMS,
 		}
 		if state != nil {
 			if summary.Trigger == "" {
@@ -375,7 +381,7 @@ func (s *streamState) handleCompaction(f *wireFrame, now time.Time) error {
 			}
 			summary.Model = state.model
 			summary.ModelConfig = state.modelConfig
-			if !state.startedAt.IsZero() {
+			if summary.DurationMS == 0 && !state.startedAt.IsZero() {
 				if elapsed := now.Sub(state.startedAt); elapsed > 0 {
 					summary.DurationMS = uint64(elapsed.Milliseconds())
 				}

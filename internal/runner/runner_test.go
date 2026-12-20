@@ -312,3 +312,27 @@ func TestRunLargeToolEvent(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestRunPrefersCompactionElapsedMSWithoutStart(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"current"}' \
+ '{"type":"compaction_end","task_id":"current","checkpoint_id":"cp-skip","trigger":"threshold","status":"no_op","elapsed_ms":42,"reason":"nothing to retire"}' \
+ '{"type":"task_complete","session_id":"current","subtype":"success","result":"done"}'`)
+	got := r.RunEvents(context.Background(), Request{Dir: t.TempDir(), Prompt: "hello"}, Events{})
+	if got.Err != nil || got.Text != "done" {
+		t.Fatalf("result = %+v", got)
+	}
+	if len(got.Compactions) != 1 || got.Compactions[0].Status != "no_op" || got.Compactions[0].DurationMS != 42 {
+		t.Fatalf("compactions = %+v", got.Compactions)
+	}
+}
+
+func TestRunFormatsEmptyTaskFailureDetail(t *testing.T) {
+	r := fake(t, `printf '%s\n' \
+ '{"type":"task_start","session_id":"current"}' \
+ '{"type":"task_complete","session_id":"current","subtype":"interrupted","is_error":true,"result":""}'`)
+	got := r.RunEvents(context.Background(), Request{Dir: t.TempDir(), Prompt: "hello"}, Events{})
+	if got.Err == nil || got.Err.Error() != "cake task failed (interrupted)" {
+		t.Fatalf("error = %v", got.Err)
+	}
+}
