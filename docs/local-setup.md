@@ -223,8 +223,10 @@ so it is opt-in. Use `-config` or `-token-file` to inspect another installation.
 | `-config` | Use a non-default configuration path |
 
 `-check` validates configuration and resolves the cake executable without
-contacting Telegram or calling a model. A legacy `compaction` block is ignored
-with a warning. Run it against the installed files:
+contacting Telegram, reading the token file, or calling a model. Run
+`cake-bot doctor` for token, environment, state, and service readiness. A
+legacy `compaction` block is ignored with a warning. Run it against the
+installed files:
 
 ```sh
 # macOS
