@@ -22,6 +22,9 @@ func TestRetryFailedTaskRunsBeforePendingWork(t *testing.T) {
 	if lane.Failed == nil || lane.Failed.Job.Prompt != "first" || lane.Failed.Error == "" || !lane.Held || len(lane.Pending) != 1 {
 		t.Fatalf("failed lane = %#v", lane)
 	}
+	if lane.PauseID != 0 || lane.Failed.FailedAt != 0 || lane.Failed.SessionID != "" {
+		t.Fatalf("failure wrote legacy fields: %#v", lane)
+	}
 	retry := buttonData(t, notice, "Retry failed task")
 	h.tg.updates <- []telegram.Update{callbackUpdate(3, notice.ID, retry)}
 	h.sent(t, "Retrying the failed task")
@@ -75,6 +78,16 @@ func TestDiscardFailedTaskKeepsPendingWorkExplicit(t *testing.T) {
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
+	}
+}
+
+func TestActionKeyIgnoresLegacyPauseID(t *testing.T) {
+	s := &scheduler{epoch: "epoch"}
+	lane := &state.Lane{Pending: []state.Job{{Prompt: "one"}}, Held: true}
+	before := actionKey(s, lane, "p", "resume")
+	lane.PauseID = 7
+	if after := actionKey(s, lane, "p", "resume"); after != before {
+		t.Fatalf("actionKey changed with legacy PauseID: %q != %q", after, before)
 	}
 }
 

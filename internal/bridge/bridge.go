@@ -184,9 +184,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 		job := *lane.Active
 		lane.Active = nil
 		lane.Held = true
-		if len(job.UpdateIDs) > 0 {
-			lane.PauseID = job.UpdateIDs[0]
-		}
 		b.jobFeedback(job, fmt.Sprintf("The bridge restarted during your previous task. It may have changed files. I will not repeat it automatically. Queued follow-ups were kept; the lane is held. Use /resume %s to resume them or /stop %s to drop them.", name, name), b.laneButtons(d, s, name))
 	}
 	d.Prune(time.Now())
@@ -417,7 +414,6 @@ func (b *Bridge) Run(ctx context.Context) error {
 			} else if got.result.SessionID != "" {
 				d.Sessions[job.Project] = got.result.SessionID
 			}
-			sessionID := d.Sessions[job.Project]
 			text := got.result.Text
 			if run.streamed && strings.TrimSpace(text) == strings.TrimSpace(run.lastText) {
 				text = ""
@@ -457,14 +453,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 				}
 				if !run.canceling {
 					lane.Held = true
-					if len(job.UpdateIDs) > 0 {
-						lane.PauseID = job.UpdateIDs[0]
-					}
 					lane.Failed = &state.FailedJob{
-						Job:       job,
-						Error:     truncateRunes(got.result.Err.Error(), failedErrorRunes),
-						FailedAt:  time.Now().UnixNano(),
-						SessionID: sessionID,
+						Job:   job,
+						Error: truncateRunes(got.result.Err.Error(), failedErrorRunes),
 					}
 					held = true
 					text += fmt.Sprintf("\nPaused after a failed task. Retry or discard it from the buttons. Use /resume %s to move on without retrying.", job.Project)

@@ -605,6 +605,9 @@ func TestRestartNeverReplaysInterruptedWork(t *testing.T) {
 	if lane.Active != nil || !lane.Held || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" || h.b.Store.Data.Sessions["p"] != "saved" {
 		t.Fatalf("restart recovery state incorrect: %#v", h.b.Store.Data)
 	}
+	if lane.PauseID != 0 {
+		t.Fatalf("restart hold wrote legacy PauseID: %#v", lane)
+	}
 }
 
 func TestDeliveryFailureRequiresRetryWithoutRerunningCake(t *testing.T) {

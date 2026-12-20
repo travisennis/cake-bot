@@ -13,9 +13,12 @@ import (
 )
 
 type Job struct {
-	ThreadID         int64   `json:"thread_id,omitempty"`
-	UpdateIDs        []int64 `json:"update_ids,omitempty"`
-	UpdateID         int64   `json:"update_id,omitempty"` // legacy single-update field
+	ThreadID  int64   `json:"thread_id,omitempty"`
+	UpdateIDs []int64 `json:"update_ids,omitempty"`
+	// UpdateID is a decode-only legacy field. MigrateLanes moves it into
+	// UpdateIDs and clears it; it remains so older state decodes under
+	// DisallowUnknownFields.
+	UpdateID         int64   `json:"update_id,omitempty"`
 	SourceMessageIDs []int64 `json:"source_message_ids,omitempty"`
 	ChatID           int64   `json:"chat_id"`
 	Project          string  `json:"project"`
@@ -42,8 +45,10 @@ func (j Job) Label() string {
 
 // FailedJob is a turn that failed and can be retried without retyping its prompt.
 type FailedJob struct {
-	Job       Job    `json:"job"`
-	Error     string `json:"error,omitempty"`
+	Job   Job    `json:"job"`
+	Error string `json:"error,omitempty"`
+	// FailedAt and SessionID are decode-only legacy fields. MigrateLanes clears
+	// them; they remain so older state decodes under DisallowUnknownFields.
 	FailedAt  int64  `json:"failed_at,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 }
@@ -65,6 +70,8 @@ type TurnSummary struct {
 }
 
 type Lane struct {
+	// PauseID is a decode-only legacy field. MigrateLanes clears it; it remains
+	// so older state decodes under DisallowUnknownFields.
 	PauseID  int64        `json:"pause_update_id,omitempty"`
 	Pending  []Job        `json:"pending,omitempty"`
 	Active   *Job         `json:"active,omitempty"`
@@ -147,7 +154,8 @@ type Data struct {
 	Lanes           map[string]*Lane        `json:"lanes,omitempty"`
 	Outbox          []Reply                 `json:"outbox"`
 
-	// Legacy global queue fields, read once and cleared by MigrateLanes.
+	// Legacy global queue fields, read once and cleared by MigrateLanes. They
+	// remain decode-only compatibility shims for DisallowUnknownFields.
 	Project string `json:"project,omitempty"`
 	Queue   []Job  `json:"queue,omitempty"`
 	Active  *Job   `json:"active,omitempty"`
@@ -438,7 +446,13 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 			}
 			lane.Active = &job
 		}
+		lane.PauseID = 0
 		lane.Compacting = false
+		if lane.Failed != nil {
+			lane.Failed.Job = normalizeJob(lane.Failed.Job)
+			lane.Failed.FailedAt = 0
+			lane.Failed.SessionID = ""
+		}
 	}
 	return nil
 }

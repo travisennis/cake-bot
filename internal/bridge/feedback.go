@@ -36,7 +36,7 @@ func pendingLabel(n int) string {
 func actionKey(s *scheduler, lane *state.Lane, name, action string) string {
 	// The snapshot includes source update IDs and prompt edits, not just a count.
 	// Held feedback may be generated while the failed turn is still unwinding.
-	work := state.Lane{Pending: lane.Pending, Held: lane.Held, PauseID: lane.PauseID, Failed: lane.Failed}
+	work := state.Lane{Pending: lane.Pending, Held: lane.Held, Failed: lane.Failed}
 	return "lane:" + action + ":" + fmt.Sprintf("%x", digest(s.epoch+"|"+name+"|"+laneSnapshot(&work)))
 }
 

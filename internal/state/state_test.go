@@ -454,6 +454,72 @@ func TestMigratedStateOmitsLegacyFields(t *testing.T) {
 	}
 }
 
+func TestLegacyLaneFieldsDecodeAndClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{
+		"schema_version": 3,
+		"project_paths": {"p": "/saved/p"},
+		"sessions": {"p": "s"},
+		"lanes": {
+			"p": {
+				"pause_update_id": 7,
+				"compacting": true,
+				"pending": [{"update_id": 9, "chat_id": 1, "project": "p", "prompt": "queued"}],
+				"failed": {
+					"job": {"update_id": 8, "chat_id": 1, "project": "p", "prompt": "failed"},
+					"error": "boom",
+					"failed_at": 123,
+					"session_id": "old-session"
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane := s.Data.Lanes["p"]
+	if lane.PauseID != 7 || !lane.Compacting || lane.Failed == nil || lane.Failed.FailedAt != 123 || lane.Failed.SessionID != "old-session" || lane.Pending[0].UpdateID != 9 || lane.Failed.Job.UpdateID != 8 {
+		t.Fatalf("legacy fields were not decoded: %#v", lane)
+	}
+	if err := MigrateLanes(&s.Data, []string{"p"}, "p"); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	lane = s.Data.Lanes["p"]
+	if lane.PauseID != 0 || lane.Compacting || lane.Failed == nil || lane.Failed.FailedAt != 0 || lane.Failed.SessionID != "" {
+		t.Fatalf("legacy lane fields were not cleared: %#v", lane)
+	}
+	if lane.Pending[0].UpdateID != 0 || !reflect.DeepEqual(lane.Pending[0].UpdateIDs, []int64{9}) {
+		t.Fatalf("legacy pending update_id was not normalized: %#v", lane.Pending[0])
+	}
+	if lane.Failed.Job.UpdateID != 0 || !reflect.DeepEqual(lane.Failed.Job.UpdateIDs, []int64{8}) {
+		t.Fatalf("legacy failed update_id was not normalized: %#v", lane.Failed.Job)
+	}
+	if err := s.Save(); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"pause_update_id"`, `"compacting"`, `"failed_at"`, `"session_id"`, `"update_id":`} {
+		if strings.Contains(string(contents), key) {
+			t.Fatalf("legacy field %s was persisted: %s", key, contents)
+		}
+	}
+	if !strings.Contains(string(contents), `"update_ids"`) {
+		t.Fatalf("normalized update_ids missing: %s", contents)
+	}
+}
+
 func TestExclusiveLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	s, err := Open(path)
