@@ -17,9 +17,6 @@ func (b *Bridge) setupTopics(ctx context.Context, d *state.Data, names []string)
 		return nil
 	}
 	info, err := b.lookupTopicBot(ctx)
-	if err == nil && d.BotID != 0 && d.BotID != info.ID {
-		return fmt.Errorf("saved topics belong to a different bot")
-	}
 	if err != nil {
 		switch code := telegram.ErrorCode(err); {
 		case code == 401:
@@ -37,21 +34,31 @@ func (b *Bridge) setupTopics(ctx context.Context, d *state.Data, names []string)
 			return nil
 		}
 	}
+	identityChanged := d.BotID != 0 && info.ID != 0 && d.BotID != info.ID
 	if !info.HasTopicsEnabled || info.Username == "" {
 		reason := "Private topics unavailable: Telegram reports has_topics_enabled=false"
 		if info.Username == "" {
 			reason = "Private topics disabled: Telegram getMe returned no bot username"
 		}
+		if identityChanged {
+			if err := b.resetTopicState(d, d.BotID, d.BotUsername, info.ID, info.Username); err != nil {
+				return err
+			}
+		}
 		return b.disableTopics(d, reason)
 	}
-	b.topicBot = info.Username
-	if d.BotID != info.ID || d.BotUsername != info.Username {
+	if identityChanged {
+		if err := b.resetTopicState(d, d.BotID, d.BotUsername, info.ID, info.Username); err != nil {
+			return err
+		}
+	} else if d.BotID != info.ID || d.BotUsername != info.Username {
 		d.BotID = info.ID
 		d.BotUsername = info.Username
 		if err := b.Store.Save(); err != nil {
 			return err
 		}
 	}
+	b.topicBot = info.Username
 	if d.Topics == nil {
 		d.Topics = map[string]int64{}
 	}
@@ -129,11 +136,79 @@ func topicTransientError(err error) bool {
 func (b *Bridge) disableTopics(d *state.Data, reason string) error {
 	b.topicBot = ""
 	b.Logger.Printf("%s; using the shared-chat picker", reason)
-	if d.BotUsername == "" {
+	if d.BotID == 0 && d.BotUsername == "" {
 		return nil
 	}
+	d.BotID = 0
 	d.BotUsername = ""
 	return b.Store.Save()
+}
+
+// resetTopicState treats a changed bot identity as a new topic namespace.
+// Old bot message and topic IDs are invalid for the new bot, so stale
+// references are cleared before new topics are created.
+func (b *Bridge) resetTopicState(d *state.Data, oldID int64, oldUsername string, newID int64, newUsername string) error {
+	b.Logger.Printf("Telegram bot identity changed from %s (%d) to %s (%d); clearing saved topic bindings and stale Telegram references", botIdentityLabel(oldUsername), oldID, botIdentityLabel(newUsername), newID)
+	d.Topics = map[string]int64{}
+	clearStaleTopicReferences(d)
+	d.BotID = newID
+	d.BotUsername = newUsername
+	return b.Store.Save()
+}
+
+func botIdentityLabel(username string) string {
+	if username == "" {
+		return "(unknown bot)"
+	}
+	return "@" + username
+}
+
+func clearStaleTopicReferences(d *state.Data) {
+	clearJob := func(job *state.Job) {
+		job.ThreadID = 0
+		job.ReplyToMessageID = 0
+	}
+	for _, lane := range d.Lanes {
+		if lane == nil {
+			continue
+		}
+		for i := range lane.Pending {
+			clearJob(&lane.Pending[i])
+		}
+		if lane.Active != nil {
+			clearJob(lane.Active)
+		}
+		if lane.Failed != nil {
+			clearJob(&lane.Failed.Job)
+		}
+	}
+	clearReply := func(reply *state.Reply) {
+		reply.ThreadID = 0
+		reply.ReplyToMessageID = 0
+		reply.ReceiptID = 0
+		reply.EditID = 0
+		reply.PinID = 0
+	}
+	for i := range d.Outbox {
+		clearReply(&d.Outbox[i])
+	}
+	for i := range d.FailedReplies {
+		clearReply(&d.FailedReplies[i])
+	}
+	if d.PendingDelivery != nil {
+		clearReply(d.PendingDelivery)
+	}
+	// Message IDs from the old bot cannot be edited, pinned, or replied to by
+	// the new bot, and update IDs are scoped to the bot that produced them.
+	d.DirectoryID = 0
+	d.Receipts = nil
+	d.ReplyIndex = nil
+	d.Offset = 0
+	for token, choice := range d.Choices {
+		choice.ThreadID = 0
+		choice.MessageID = 0
+		d.Choices[token] = choice
+	}
 }
 
 func (b *Bridge) hasTopics() bool {

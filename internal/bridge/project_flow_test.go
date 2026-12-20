@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"log"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/travisennis/cake-bot/internal/config"
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/state"
 	"github.com/travisennis/cake-bot/internal/telegram"
@@ -322,8 +324,8 @@ func TestDefinitiveTopicUnavailabilityDisablesRouting(t *testing.T) {
 	if len(h.tg.created) != 0 {
 		t.Fatalf("created topics while unsupported: %v", h.tg.created)
 	}
-	if h.b.Store.Data.BotUsername != "" {
-		t.Fatalf("cached identity was kept: %q", h.b.Store.Data.BotUsername)
+	if h.b.Store.Data.BotID != 0 || h.b.Store.Data.BotUsername != "" {
+		t.Fatalf("cached identity was kept: %d %q", h.b.Store.Data.BotID, h.b.Store.Data.BotUsername)
 	}
 	if !strings.Contains(logs.String(), "has_topics_enabled=false") {
 		t.Fatalf("missing definitive topic log: %q", logs.String())
@@ -346,6 +348,112 @@ func TestInvalidBotIdentityFailsClosed(t *testing.T) {
 	}
 	if h.b.topicBot != "" {
 		t.Fatalf("topic routing stayed enabled: %q", h.b.topicBot)
+	}
+}
+
+func TestBotIdentityChangeResetsTopicsAndStaleReferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := state.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	d := &store.Data
+	d.BotID = 9
+	d.BotUsername = "old_bot"
+	d.Topics = map[string]int64{"cake": 201, "cake-repl": 202}
+	d.Offset = 77
+	d.DirectoryID = 40
+	d.Receipts = map[string]state.BurstReceipt{"cake": {BurstID: 1, MessageID: 50}}
+	d.ReplyIndex = []state.ReplyEntry{{MessageID: 60, Project: "cake"}}
+	d.Lanes = map[string]*state.Lane{
+		"cake": {
+			Held:    true,
+			Pending: []state.Job{{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "cake", Prompt: "waiting", ThreadID: 201, ReplyToMessageID: 17}},
+			Active:  &state.Job{UpdateIDs: []int64{2}, ChatID: testOwner, Project: "cake", Prompt: "active", ThreadID: 201, ReplyToMessageID: 18},
+			Failed:  &state.FailedJob{Job: state.Job{UpdateIDs: []int64{3}, ChatID: testOwner, Project: "cake", Prompt: "failed", ThreadID: 201, ReplyToMessageID: 19}},
+		},
+	}
+	d.Outbox = []state.Reply{{ChatID: testOwner, Project: "cake", Text: "queued", ThreadID: 201, ReplyToMessageID: 20, ReceiptID: 51, EditID: 52, PinID: 53}}
+	d.FailedReplies = []state.Reply{{ChatID: testOwner, Project: "cake", Text: "failed reply", ThreadID: 201, ReplyToMessageID: 21}}
+	d.PendingDelivery = &state.Reply{ChatID: testOwner, Project: "cake-repl", Text: "pending", ThreadID: 202, ReplyToMessageID: 22, ReceiptID: 54, EditID: 55}
+	d.Choices = map[string]state.Choice{"token": {MessageID: 70, ThreadID: 201, Projects: []string{"cake"}}}
+
+	tg := &fakeTelegram{info: telegram.BotInfo{ID: 10, Username: "new_bot", HasTopicsEnabled: true}}
+	var logs bytes.Buffer
+	b := &Bridge{
+		Config:   config.Config{OwnerID: testOwner, DefaultProject: "cake", Projects: map[string]string{"cake": "/cake", "cake-repl": "/repl"}, Routing: config.Routing{Topics: "auto"}},
+		Store:    store,
+		Telegram: tg,
+		Logger:   log.New(&logs, "", 0),
+	}
+	if err := b.setupTopics(context.Background(), d, []string{"cake", "cake-repl"}); err != nil {
+		t.Fatal(err)
+	}
+	if b.topicBot != "new_bot" || d.BotID != 10 || d.BotUsername != "new_bot" {
+		t.Fatalf("new identity = %q, %d, %q", b.topicBot, d.BotID, d.BotUsername)
+	}
+	if len(d.Topics) != 2 || d.Topics["cake"] == 0 || d.Topics["cake-repl"] == 0 || d.Topics["cake"] == 201 || d.Topics["cake-repl"] == 202 {
+		t.Fatalf("topics = %#v", d.Topics)
+	}
+	if len(tg.created) != 2 {
+		t.Fatalf("created topics = %v", tg.created)
+	}
+	if !strings.Contains(logs.String(), "old_bot") || !strings.Contains(logs.String(), "new_bot") {
+		t.Fatalf("identity log = %q", logs.String())
+	}
+	for _, job := range []*state.Job{&d.Lanes["cake"].Pending[0], d.Lanes["cake"].Active, &d.Lanes["cake"].Failed.Job} {
+		if job.ThreadID != 0 || job.ReplyToMessageID != 0 {
+			t.Fatalf("stale job reference: %#v", job)
+		}
+	}
+	for _, reply := range []state.Reply{d.Outbox[0], d.FailedReplies[0], *d.PendingDelivery} {
+		if reply.ThreadID != 0 || reply.ReplyToMessageID != 0 || reply.ReceiptID != 0 || reply.EditID != 0 || reply.PinID != 0 {
+			t.Fatalf("stale reply reference: %#v", reply)
+		}
+	}
+	if d.DirectoryID != 0 || d.Receipts != nil || d.ReplyIndex != nil || d.Offset != 0 {
+		t.Fatalf("stale Telegram state: directory=%d receipts=%#v reply_index=%#v offset=%d", d.DirectoryID, d.Receipts, d.ReplyIndex, d.Offset)
+	}
+	if choice := d.Choices["token"]; choice.ThreadID != 0 || choice.MessageID != 0 {
+		t.Fatalf("stale choice = %#v", choice)
+	}
+}
+
+func TestNewBotWithoutTopicsClearsIdentityAndTopicBindings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := state.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	d := &store.Data
+	d.BotID = 9
+	d.BotUsername = "old_bot"
+	d.Topics = map[string]int64{"cake": 201}
+	d.Lanes = map[string]*state.Lane{"cake": {Pending: []state.Job{{ChatID: testOwner, Project: "cake", Prompt: "waiting", ThreadID: 201, ReplyToMessageID: 17}}}}
+	tg := &fakeTelegram{info: telegram.BotInfo{ID: 10, Username: "new_bot", HasTopicsEnabled: false}}
+	var logs bytes.Buffer
+	b := &Bridge{
+		Config:   config.Config{OwnerID: testOwner, DefaultProject: "cake", Projects: map[string]string{"cake": "/cake"}, Routing: config.Routing{Topics: "auto"}},
+		Store:    store,
+		Telegram: tg,
+		Logger:   log.New(&logs, "", 0),
+	}
+	if err := b.setupTopics(context.Background(), d, []string{"cake"}); err != nil {
+		t.Fatal(err)
+	}
+	if b.topicBot != "" || d.BotID != 0 || d.BotUsername != "" {
+		t.Fatalf("identity = %q, %d, %q", b.topicBot, d.BotID, d.BotUsername)
+	}
+	if len(d.Topics) != 0 || len(tg.created) != 0 {
+		t.Fatalf("topics = %#v, created = %v", d.Topics, tg.created)
+	}
+	if job := d.Lanes["cake"].Pending[0]; job.ThreadID != 0 || job.ReplyToMessageID != 0 {
+		t.Fatalf("stale job reference: %#v", job)
+	}
+	if !strings.Contains(logs.String(), "has_topics_enabled=false") || !strings.Contains(logs.String(), "old_bot") || !strings.Contains(logs.String(), "new_bot") {
+		t.Fatalf("logs = %q", logs.String())
 	}
 }
 

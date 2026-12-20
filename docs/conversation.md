@@ -141,10 +141,14 @@ topics are unavailable, the shared-chat picker remains available.
 At startup the bridge retries a transient `getMe` failure with bounded backoff.
 It caches the bot username in saved state; during a later outage, that cached
 identity keeps existing topic bindings routing, while new topic creation waits
-for a successful identity check. A definitive `has_topics_enabled=false`
-disables topic routing and logs the reason. A rejected bot token fails startup
-with a clear error. When topic routing is disabled, the shared-chat picker
-remains available.
+for a successful identity check. If `getMe` reports a different bot ID, the
+bridge treats it as a new topic namespace: it clears old topic bindings and
+stale Telegram thread/message references from queued work and retained replies,
+then creates topics for the configured projects. A definitive
+`has_topics_enabled=false` disables topic routing, clears the cached bot
+identity, and logs the reason. A rejected bot token fails startup with a clear
+error. When topic routing is disabled, the shared-chat picker remains
+available.
 
 If Telegram loses a topic-creation response, inspect the owner's chat for the
 topic before creating a replacement. Open the intended topic and send
