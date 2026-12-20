@@ -11,7 +11,7 @@ import (
 
 func waitReason(d *state.Data, s *scheduler, name string, capacity int) string {
 	lane := d.Lanes[name]
-	if lane.Held || lane.Active != nil || len(lane.Pending) == 0 || len(s.running) == 0 || len(s.running) < capacity {
+	if lane.Held || lane.Active != nil || len(lane.Pending) == 0 || capacity <= 0 || len(s.running) < capacity {
 		return ""
 	}
 	var names []string
@@ -173,7 +173,7 @@ func (b *Bridge) queueReceipt(m *telegram.Message, d *state.Data, s *scheduler, 
 	pending := d.Lanes[name].Pending
 	first := len(pending) - 1
 	if b.Config.Lanes.Coalesce {
-		for first > 0 && pending[first-1].Kind == "" && pending[first-1].ThreadID == job.ThreadID {
+		for first > 0 && pending[first-1].Kind == "" && !pending[first-1].Retry && pending[first-1].ThreadID == job.ThreadID {
 			first--
 		}
 	}

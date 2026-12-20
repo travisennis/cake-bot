@@ -423,9 +423,11 @@ func (c *Client) SendToThread(ctx context.Context, chatID int64, text string, re
 }
 
 func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, replyToMessageID, threadID int64, markup *InlineKeyboardMarkup, parseMode string) ([]Message, error) {
-	chunks := Split(text)
+	var chunks []string
 	if parseMode == "HTML" {
 		chunks = SplitHTML(text)
+	} else {
+		chunks = Split(text)
 	}
 	var sent []Message
 	for i, chunk := range chunks {

@@ -431,7 +431,13 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if got.result.Err == nil && !got.result.Canceled {
 				lane.Failed = nil
 			}
-			if got.result.Err != nil {
+			if run.canceling && (got.result.Canceled || errors.Is(got.result.Err, context.Canceled)) {
+				b.Logger.Printf("cake task canceled for project %s", job.Project)
+				if text != "" {
+					text += "\n\n"
+				}
+				text += "Task stopped."
+			} else if got.result.Err != nil {
 				b.Logger.Printf("cake task failed for project %s (exit %d): %v", job.Project, got.result.ExitCode, got.result.Err)
 				// The runner already appends stderr to Err. Log it separately only
 				// when the error does not carry it, so the service log keeps the
@@ -941,9 +947,11 @@ func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, thread
 		parseMode = "HTML"
 	}
 	text = prefix + text
-	chunks := telegram.Split(text)
+	var chunks []string
 	if parseMode == "HTML" {
 		chunks = telegram.SplitHTML(text)
+	} else {
+		chunks = telegram.Split(text)
 	}
 	replies := make([]state.Reply, 0, len(chunks))
 	for i, chunk := range chunks {
@@ -1314,7 +1322,7 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 			b.sendProjectPicker(m, d, s)
 		}
 	case "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/resend — alias for /retry\n/to <project> <task> — send once without switching\n/help — this help\nBare /cancel now stops one project. Use /stop all to stop every project.\nWith several projects, project replies start with the project name.")
+		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/resume [project|all] — release held lanes and run pending messages (alias /continue)\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/retry — resend failed replies (may duplicate)\n/resend — alias for /retry\n/to <project> <task> — send once without switching\n/bind <project> — attach this topic to a project (topic mode)\n/help — this help\nBare /cancel now stops one project. Use /stop all to stop every project.\nWith several projects, project replies start with the project name.")
 	case "/project", "/switch":
 		if len(fields) == 1 {
 			b.sendProjectPicker(m, d, s)
@@ -1337,7 +1345,11 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 			reply("Usage: " + command + " [project]")
 			return
 		}
-		if fieldArg(fields) == "all" && command != "/new" {
+		if strings.EqualFold(fieldArg(fields), "all") {
+			if command == "/new" {
+				reply("Usage: /new [project]")
+				return
+			}
 			if m.MessageThreadID != 0 {
 				reply("Open General for controls that affect all projects.")
 				return

@@ -531,6 +531,7 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 		"/queue — alias for /status",
 		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
 		"/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)",
+		"/bind <project> — attach this topic to a project (topic mode)",
 		"With several projects, project replies start with the project name.",
 	} {
 		if !strings.Contains(text, want) {
@@ -578,7 +579,10 @@ func TestCancelStopsActiveAndClearsQueuedPrompts(t *testing.T) {
 	h.sent(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{update(3, "/cancel")}
 	waitClosed(t, c.canceled)
-	h.sent(t, "Task stopped:")
+	notice := h.delivered(t, "Task stopped.")
+	if notice.Text != "Task stopped." {
+		t.Fatalf("cancel notice = %q, want Task stopped.", notice.Text)
+	}
 	h.stop(t)
 	assertNoCalls(t, h)
 	lane := h.b.Store.Data.Lanes["p"]
@@ -2517,5 +2521,52 @@ func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "state outbox is full") {
 		t.Fatalf("overflow was not logged: %s", logs.String())
+	}
+}
+
+func TestNewAllIsUsageErrorAndAllControlsIgnoreCase(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "/new all")}
+	h.sent(t, "Usage: /new [project]")
+	h.tg.updates <- []telegram.Update{update(2, "work")}
+	call := receive(t, h.r.calls)
+	h.tg.updates <- []telegram.Update{update(3, "/stop ALL")}
+	prompt := h.delivered(t, "Stop all projects?")
+	if !strings.Contains(prompt.Text, "p: working") {
+		t.Fatalf("confirmation = %q", prompt.Text)
+	}
+	call.finish <- runner.Result{Text: "done"}
+	h.sent(t, "done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestRetryBarrierSplitsQueueReceiptBurst(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	h.tg.updates <- []telegram.Update{update(1, "first")}
+	first := receive(t, h.r.calls)
+	h.sent(t, "Task queued.")
+	first.finish <- runner.Result{Err: errors.New("boom")}
+	notice := h.delivered(t, "Task stopped: boom")
+	retryData := buttonData(t, notice, "Retry failed task")
+	h.tg.updates <- []telegram.Update{callbackUpdate(2, notice.ID, retryData), update(3, "second")}
+	retry := receive(t, h.r.calls)
+	if retry.prompt != "first" {
+		t.Fatalf("retry prompt = %q, want first", retry.prompt)
+	}
+	h.sent(t, "Task queued.")
+	retry.finish <- runner.Result{Text: "retried"}
+	h.sent(t, "retried")
+	second := receive(t, h.r.calls)
+	if second.prompt != "second" {
+		t.Fatalf("second prompt = %q, want second", second.prompt)
+	}
+	second.finish <- runner.Result{Text: "done"}
+	h.sent(t, "done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
 	}
 }
