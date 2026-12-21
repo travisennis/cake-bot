@@ -342,7 +342,6 @@ func TestRemoveProjectRefusesUnfinishedWork(t *testing.T) {
 	}{
 		{"active", &Lane{Active: &Job{}}, "active task"},
 		{"pending", &Lane{Pending: []Job{{}, {}}}, "2 queued message(s)"},
-		{"failed", &Lane{Failed: &FailedJob{}}, "failed task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Data{
@@ -358,6 +357,23 @@ func TestRemoveProjectRefusesUnfinishedWork(t *testing.T) {
 				t.Fatal("state changed despite refusal")
 			}
 		})
+	}
+}
+
+func TestRemoveProjectAllowsRetainedFailureOnly(t *testing.T) {
+	d := Data{
+		ProjectPaths: map[string]string{"gone": "/saved/gone"},
+		Lanes:        map[string]*Lane{"gone": {Failed: &FailedJob{Job: Job{Prompt: "failed"}}}},
+		Sessions:     map[string]string{"gone": "session"},
+	}
+	if err := d.RemoveProject("gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.Lanes["gone"]; ok {
+		t.Fatalf("lane kept after removing project: %#v", d.Lanes)
+	}
+	if _, ok := d.Sessions["gone"]; ok {
+		t.Fatalf("session kept after removing project: %#v", d.Sessions)
 	}
 }
 
@@ -464,6 +480,7 @@ func TestLegacyLaneFieldsDecodeAndClear(t *testing.T) {
 			"p": {
 				"pause_update_id": 7,
 				"compacting": true,
+				"held": true,
 				"pending": [{"update_id": 9, "chat_id": 1, "project": "p", "prompt": "queued"}],
 				"failed": {
 					"job": {"update_id": 8, "chat_id": 1, "project": "p", "prompt": "failed"},
@@ -482,7 +499,7 @@ func TestLegacyLaneFieldsDecodeAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	lane := s.Data.Lanes["p"]
-	if lane.PauseID != 7 || !lane.Compacting || lane.Failed == nil || lane.Failed.FailedAt != 123 || lane.Failed.SessionID != "old-session" || lane.Pending[0].UpdateID != 9 || lane.Failed.Job.UpdateID != 8 {
+	if lane.PauseID != 7 || !lane.Compacting || !lane.Held || lane.Failed == nil || lane.Failed.FailedAt != 123 || lane.Failed.SessionID != "old-session" || lane.Pending[0].UpdateID != 9 || lane.Failed.Job.UpdateID != 8 {
 		t.Fatalf("legacy fields were not decoded: %#v", lane)
 	}
 	if err := MigrateLanes(&s.Data, []string{"p"}, "p"); err != nil {
@@ -490,7 +507,7 @@ func TestLegacyLaneFieldsDecodeAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	lane = s.Data.Lanes["p"]
-	if lane.PauseID != 0 || lane.Compacting || lane.Failed == nil || lane.Failed.FailedAt != 0 || lane.Failed.SessionID != "" {
+	if lane.PauseID != 0 || lane.Compacting || lane.Held || lane.Failed == nil || lane.Failed.FailedAt != 0 || lane.Failed.SessionID != "" {
 		t.Fatalf("legacy lane fields were not cleared: %#v", lane)
 	}
 	if lane.Pending[0].UpdateID != 0 || !reflect.DeepEqual(lane.Pending[0].UpdateIDs, []int64{9}) {
@@ -510,7 +527,7 @@ func TestLegacyLaneFieldsDecodeAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"pause_update_id"`, `"compacting"`, `"failed_at"`, `"session_id"`, `"update_id":`} {
+	for _, key := range []string{`"pause_update_id"`, `"compacting"`, `"held"`, `"failed_at"`, `"session_id"`, `"update_id":`} {
 		if strings.Contains(string(contents), key) {
 			t.Fatalf("legacy field %s was persisted: %s", key, contents)
 		}

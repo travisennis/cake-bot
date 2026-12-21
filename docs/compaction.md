@@ -52,8 +52,9 @@ limit.
 - A compaction no-op or failure never fails the turn. A recoverable mid-task
   failure below the safety limit lets the task continue. If the cake process
   exits or is interrupted during compaction, restart recovery treats it like
-  any interrupted active task: the lane is held, pending work is retained, and
-  the task is never replayed.
+  any interrupted active task: it is reported once, retained as a failure with
+  an explicit **Try again** button, pending work continues, and the task is
+  never automatically replayed.
 
 ## Migration from wrapper settings
 

@@ -29,7 +29,7 @@ The runner parses `message` records with role `assistant`, ignores empty
 content, and invokes an `onAssistant` callback for each one before reading the
 next record. The bridge persists each callback as an outbox reply before
 acknowledging it, then delivers the outbox in order through the existing
-chunking, retry, and `/retry` paths. Each message is threaded to the job's
+chunking, retry, and `/resend` paths. Each message is threaded to the job's
 source message like the existing reply.
 
 When `task_complete` arrives, its `result` is sent only when it differs from

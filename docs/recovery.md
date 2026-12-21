@@ -9,7 +9,7 @@ State files carry `schema_version: 4`. Before migrating an older file, the
 bridge writes a one-time `<state_path>.v<old>.bak` backup with mode `0600`; it
 never overwrites an existing backup. A file from a newer schema fails startup
 with an actionable error and is left untouched. Older lane fields
-(`pause_update_id`, `compacting`, `failed_at`, `session_id`, and single
+(`pause_update_id`, `compacting`, `held`, `failed_at`, `session_id`, and single
 `update_id`) still decode; lane migration clears them and the next save omits
 them. Destination pickers expire after 24 hours and are capped at 100, oldest
 first. Failed or uncertain replies are capped at 200 entries or 1 MiB
@@ -19,12 +19,13 @@ destination picker. The durable outbox
 accepts at most 1,000 replies or 4 MiB serialized; a reply that would exceed
 either cap is refused and logged instead of evicting pending delivery work.
 Pruning runs at load/startup and after delivery; queued jobs, active jobs,
-failed-task recovery state, and pending delivery are never pruned.
+retained failed-task records, and pending delivery are never pruned.
 
 Removing a configured project retires its saved path, lane, session, topic
 binding, reply routing, burst receipts, queued and failed replies, and default
-selection, but only when the lane and any legacy queue have no active, queued,
-or retained failed work. `cake-bot project remove` checks that work
+selection, but only when the lane and any legacy queue have no active or queued
+work. A retained failure is display/action state only and does not block
+retirement. `cake-bot project remove` checks that work
 before stopping the service, performs the retirement while it is stopped, and
 restarts a service that was running; a manual config edit lets the next start
 retire idle state. A project whose configured path changes is rejected instead
@@ -36,7 +37,7 @@ full attachment list plus the subset of Telegram photo paths eligible for native
 serve image attachments; schema 3 added the photo image references, and
 schema 4 records whether an alias prefix was stripped when a job was routed.
 Startup removes unreferenced regular files older than seven days; it never
-removes a file referenced by a queued, active, failed-task, or
+removes a file referenced by a queued, active, retained failed-task, or
 destination-picker record, and it never follows a symlink.
 
 Incoming update offsets and queued tasks are persisted together before polling
@@ -47,10 +48,10 @@ Resident serve owners are in memory only: graceful shutdown retires them after
 active task results settle, and a restart always starts fresh owners from the
 saved session IDs. A serve owner treats stdin EOF as shutdown, so an owner whose
 bridge pipe closes stops instead of continuing work. After a restart, an
-interrupted active task is reported, its lane is held, and its pending
-follow-ups are retained for `/resume` or `/stop`; the active task is **never
-automatically rerun**. If no active task was interrupted, pending lane work
-resumes. Already completed file changes remain. A hard kill of the bridge can
+interrupted active task is reported once, retained as a failed task with an
+explicit **Try again** button, and **never automatically rerun**; the lane stays
+usable and pending follow-ups run automatically. Already completed file changes
+remain. A hard kill of the bridge can
 leave a cake process briefly alive; inspect local processes/work before
 restarting work in that case. Graceful shutdown waits for process cleanup.
 
@@ -64,16 +65,17 @@ rate-limit responses get bounded `retry_after`-aware retries on sends, edits,
 reactions, and pins, with per-chat pacing. Polling treats a 401 as fatal, backs
 off a 409 conflict, honors 429 `retry_after`, and uses jittered exponential
 backoff for transport and 5xx failures. Other failures or a crash during a send
-retain the chunk as failed/uncertain; `/status` shows the count and `/retry`
-explicitly resends it. Exactly-once delivery cannot be guaranteed after an
-ambiguous network failure, so retrying may duplicate a chunk. Earlier successful
-chunks are not replayed. A permanently rejected chunk also stays available for
-explicit retry; inspect the local state/logs when necessary.
+retain the chunk as failed/uncertain; `/status` shows the count and offers a
+**Resend failed replies** button, and `/resend` explicitly resends it.
+Exactly-once delivery cannot be guaranteed after an ambiguous network failure,
+so retrying may duplicate a chunk. Earlier successful chunks are not replayed. A
+permanently rejected chunk also stays available for explicit resend; inspect the
+local state/logs when necessary.
 
-Ordinary pending lane work resumes after a restart if no task was interrupted
-and no lane was already held. A held lane waits for `/resume`; `/stop` drops its
-queue instead. Keep the private state file: deleting it loses conversation
-bindings, lane queues, and deduplication progress. Corrupt state fails closed.
+Queued lane work resumes after a restart whether or not an active task was
+interrupted. `/stop` clears a queue and drops a retained failure instead. Keep
+the private state file: deleting it loses conversation bindings, lane queues,
+and deduplication progress. Corrupt state fails closed.
 Telegram only retains unreceived updates for up to 24 hours. See the
 [Bot API](https://core.telegram.org/bots/api#getting-updates).
 

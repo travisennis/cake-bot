@@ -251,3 +251,13 @@ unaffected.
 - Natural-language or LLM-based project routing.
 - Unbounded concurrency or parallel turns within one project.
 - Per-lane model, profile, or reasoning overrides.
+
+## Update 2026-12-20
+
+[ADR-007](007-treat-failed-turns-as-non-blocking-turn-endings.md) supersedes the
+failure hold and `/continue` command from this decision. A failed turn now ends
+and leaves the lane usable; retained failures are display/action state only,
+queued follow-ups continue, and retry is an explicit **Try again** action. The
+per-project lanes, deterministic routing, bounded coalescing, and restart-safety
+invariant (never automatically replay an interrupted or failed task) remain in
+force.

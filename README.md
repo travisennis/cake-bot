@@ -91,18 +91,14 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 | `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
 | `/new cake` | Queue a fresh conversation in the named lane after its pending work |
 | `/status`, `/queue` | Show each project's state, progress, queue, last turn, and retained failure |
-| `/resume` | Release the replied-to project, or default lane, and run its pending messages |
-| `/resume cake` | Release the named lane if held |
-| `/resume all` | Release every held lane |
-| `/continue` | Compatibility alias for `/resume` |
-| `/stop` | Stop the replied-to project, or default lane, and clear its queue |
-| `/stop cake` | Stop the named lane and clear its queue |
+| `/stop` | Stop the replied-to project, or default lane, and clear its queue and retained failure |
+| `/stop cake` | Stop the named lane and clear its queue and retained failure |
 | `/stop all` | Confirm, then stop every lane and clear every queue |
 | `/cancel` | Compatibility alias for `/stop` |
-| `/resend`, `/retry` | Resend failed or uncertain replies; may duplicate a delivered message |
+| `/resend` | Resend failed or uncertain Telegram replies; may duplicate a delivered message |
 | `/help` | Show commands |
 
-At startup the bridge registers the main commands in the owner's private-chat menu; `/start` and the aliases still work when typed. Routing is deterministic and never asks a model. An explicit project argument wins, then reply metadata, then a leading alias such as `cake: ...`, then the default project. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topics, and failure handling.
+At startup the bridge registers the main commands in the owner's private-chat menu; `/start` and the other typed commands still work. Routing is deterministic and never asks a model. An explicit project argument wins, then reply metadata, then a leading alias such as `cake: ...`, then the default project. A failed turn does not pause the project: the next message or queued follow-up continues the saved conversation, and the failure notice offers a single **Try again** button that re-enqueues the failed prompt in chat order. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topics, and failure handling.
 
 ## Attachments
 
@@ -116,8 +112,8 @@ file reference with a short visible notice; if Cake rejects an inline photo
 before acceptance, the bridge retries without images and sends a similar notice.
 Cake receives read-only access to that directory. The limit is 10 MB; voice,
 audio, video, stickers, and other media are rejected with a reply. Unreferenced
-files older than seven days are removed at startup; queued, active, retryable,
-and pending destination choices keep their files.
+files older than seven days are removed at startup; queued, active, retained
+failed-task, and pending destination choices keep their files.
 
 ## Lanes and routing
 
@@ -160,7 +156,7 @@ On macOS the service runs through `caffeinate -s`, which prevents idle system sl
 
 ## Recovery and delivery
 
-State is private, written atomically, and locked to one bridge process; use one poller per bot token. After a restart, an interrupted lane is held and its active task is never rerun. Replies are persisted before delivery, so a restart can still send them; an ambiguous network failure can duplicate a chunk on `/retry`. Full state, outbox, and event guarantees are in [docs/recovery.md](docs/recovery.md).
+State is private, written atomically, and locked to one bridge process; use one poller per bot token. After a restart, an interrupted active task is reported once and retained as a failure with an explicit **Try again** button, never rerun automatically; the lane stays usable and queued work continues. Replies are persisted before delivery, so a restart can still send them; an ambiguous network failure can duplicate a chunk on `/resend`. Full state, outbox, and event guarantees are in [docs/recovery.md](docs/recovery.md).
 
 ## Project-specific behavior
 

@@ -103,3 +103,11 @@ response or a deleted topic. Creation intent survives a restart.
 The shared chat pins its current selection. Every accepted source gets a
 receipt and a coalesced burst shares an editable queue update. Withdrawal and
 recovery buttons apply to the displayed pending work and expire on restart.
+
+## Update 2026-12-20
+
+[ADR-007](007-treat-failed-turns-as-non-blocking-turn-endings.md) removes
+`/resume`, `/resume all`, and `/continue` along with the held-lane state they
+released. `/new` and `/stop` keep the reply, explicit-argument, and topic
+routing above; `/stop` is the single interrupt-and-clear control and `/resend`
+now names Telegram delivery recovery.

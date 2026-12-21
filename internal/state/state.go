@@ -80,7 +80,10 @@ type Lane struct {
 	// Compacting is legacy state written by releases that ran cake-compact;
 	// MigrateLanes clears it.
 	Compacting bool `json:"compacting,omitempty"`
-	Held       bool `json:"held,omitempty"`
+	// Held is a decode-only legacy field from versions that paused a lane after
+	// a failure. MigrateLanes clears it; it remains so older state decodes under
+	// DisallowUnknownFields.
+	Held bool `json:"held,omitempty"`
 }
 
 type Button struct {
@@ -448,6 +451,7 @@ func MigrateLanes(d *Data, projects []string, defaultProject string) error {
 		}
 		lane.PauseID = 0
 		lane.Compacting = false
+		lane.Held = false
 		if lane.Failed != nil {
 			lane.Failed.Job = normalizeJob(lane.Failed.Job)
 			lane.Failed.FailedAt = 0
@@ -528,9 +532,11 @@ func (d *Data) ProjectNames() []string {
 	return result
 }
 
-// ProjectWork describes unfinished work that a restart would resume or retain
-// for one project. It returns an empty string when the project can be retired.
-// Legacy global queue fields are included because they are migrated on startup.
+// ProjectWork describes unfinished active or queued work that a restart would
+// resume for one project. Retained failed-task records are display and action
+// state only and do not block retirement. It returns an empty string when the
+// project can be retired. Legacy global queue fields are included because they
+// are migrated on startup.
 func (d *Data) ProjectWork(name string) string {
 	if lane := d.Lanes[name]; lane != nil {
 		switch {
@@ -538,8 +544,6 @@ func (d *Data) ProjectWork(name string) string {
 			return "an active task"
 		case len(lane.Pending) > 0:
 			return fmt.Sprintf("%d queued message(s)", len(lane.Pending))
-		case lane.Failed != nil:
-			return "a failed task awaiting retry or discard"
 		}
 	}
 	legacyDefault := d.Project
@@ -570,7 +574,7 @@ func (d *Data) ProjectWork(name string) string {
 // RemoveProject deletes every saved record for one project: its path, lane,
 // session, topic binding, reply routing, queued delivery, destination-picker
 // candidates, and default selection. It refuses while the lane or legacy
-// queue still has work that a restart would otherwise resume or retain.
+// queue still has active or queued work that a restart would resume.
 func (d *Data) RemoveProject(name string) error {
 	if work := d.ProjectWork(name); work != "" {
 		return errors.New(work)

@@ -103,14 +103,15 @@ installation or trust fails.
 configuration default; `-json` emits a stable array for scripts.
 
 `project remove` refuses to remove the last project and refuses a lane with an
-active task, queued messages, or a failed task awaiting retry or discard. It
-checks that state before stopping a running service, so a
-refused removal does not interrupt the current turn; `-dry-run` reports the
-same blocker without changing anything. Clear a busy lane with `/stop <alias>`
-first. The command then stops the service, retires the project's saved path,
-lane, session, topic binding, receipts, queued replies, and default selection,
-and restarts a service that was running. It backs up the configuration to
-`config.json.bak` and the pre-removal state to `state.json.remove.bak`; a
+active task or queued messages. It checks that state before stopping a running
+service, so the refusal does not interrupt the current turn; `-dry-run` reports
+the same blocker without changing anything. A retained failed-task record is
+display/action state only and does not block removal. Clear a busy lane with
+`/stop <alias>` first. The command then stops the service, retires the
+project's saved path, lane, session, topic binding, receipts, queued replies,
+and default selection, and restarts a service that was running. It backs up the
+configuration to `config.json.bak` and the pre-removal state to
+`state.json.remove.bak`; a
 refused removal does not leave the state backup behind. It leaves the Telegram
 topic, project files, `.cake` hook trust, and cake session transcripts
 untouched; delete the topic in Telegram if desired. When only one project

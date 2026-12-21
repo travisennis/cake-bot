@@ -21,7 +21,7 @@ func ValidateProjectAlias(alias string) error {
 		return fmt.Errorf("invalid project alias %q; use letters, digits, _ or -", alias)
 	}
 	if strings.EqualFold(alias, "all") {
-		return fmt.Errorf("project alias %q is reserved; /stop all and /resume all use it", alias)
+		return fmt.Errorf("project alias %q is reserved; /stop all uses it", alias)
 	}
 	if strings.HasPrefix(alias, "-") {
 		return fmt.Errorf("project alias %q must not start with -", alias)

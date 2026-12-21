@@ -498,9 +498,7 @@ func TestStartupRegistersPrimaryCommands(t *testing.T) {
 		{Command: "project", Description: "Show or switch the default project"},
 		{Command: "new", Description: "Start a fresh conversation after pending work"},
 		{Command: "status", Description: "Show project lanes, queues, and delivery failures"},
-		{Command: "resume", Description: "Resume a held project and run its queue"},
 		{Command: "stop", Description: "Stop a project or all projects and clear queues"},
-		{Command: "retry", Description: "Resend failed or uncertain replies"},
 		{Command: "help", Description: "Show commands and routing"},
 	}
 	if !reflect.DeepEqual(reg.commands, want) {
@@ -524,18 +522,24 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 	text := h.sentAll(t, "/help — this help")
 	for _, want := range []string{
 		"Consecutive queued tasks run as one turn",
+		"A failed task does not pause the project; its notice offers Try again.",
 		"/project [name] — show project buttons or set the default project",
 		"/switch [name] — alias for /project",
 		"/new [project]",
 		"/status — current project first, other projects below",
 		"/queue — alias for /status",
-		"/resume [project|all] — release held lanes and run pending messages (alias /continue)",
 		"/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)",
+		"/resend — resend failed Telegram replies",
 		"/bind <project> — attach this topic to a project (topic mode)",
 		"With several projects, project replies start with the project name.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
+		}
+	}
+	for _, gone := range []string{"/resume", "/continue", "/retry"} {
+		if strings.Contains(text, gone) {
+			t.Fatalf("help still documents %q:\n%s", gone, text)
 		}
 	}
 	h.stop(t)
@@ -598,46 +602,49 @@ func TestRestartNeverReplaysInterruptedWork(t *testing.T) {
 		d.Sessions["p"] = "saved"
 	}, "", nil)
 	h.offset(t, 0)
-	h.sent(t, "restarted during your previous task")
-	h.stop(t)
-	assertNoCalls(t, h)
+	notice := h.delivered(t, "restarted during your previous task")
+	assertFailureNotice(t, notice)
+	dependent := receive(t, h.r.calls)
+	if dependent.prompt != "dependent" || dependent.id != "saved" {
+		t.Fatalf("dependent call = %+v; want saved session", dependent)
+	}
 	lane := h.b.Store.Data.Lanes["p"]
-	if lane.Active != nil || !lane.Held || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" || h.b.Store.Data.Sessions["p"] != "saved" {
-		t.Fatalf("restart recovery state incorrect: %#v", h.b.Store.Data)
+	if lane.Active == nil || lane.Active.Prompt != "dependent" || lane.Held || lane.Failed == nil || lane.Failed.Job.Prompt != "interrupted" || len(lane.Pending) != 0 {
+		t.Fatalf("restart recovery state = %#v", lane)
 	}
 	if lane.PauseID != 0 {
-		t.Fatalf("restart hold wrote legacy PauseID: %#v", lane)
+		t.Fatalf("restart recovery wrote legacy PauseID: %#v", lane)
+	}
+	dependent.finish <- runner.Result{Text: "dependent done"}
+	h.sent(t, "dependent done")
+	if lane := h.b.Store.Data.Lanes["p"]; lane.Failed != nil {
+		t.Fatalf("successful pending work kept interrupted failure: %#v", lane)
+	}
+	h.stop(t)
+	assertNoCalls(t, h)
+	if h.err != nil {
+		t.Fatal(h.err)
 	}
 }
 
-func TestDeliveryFailureRequiresRetryWithoutRerunningCake(t *testing.T) {
+func TestDeliveryFailureRequiresResendWithoutRerunningCake(t *testing.T) {
 	h := newHarness(t, nil, "final answer", nil)
 	h.tg.updates <- []telegram.Update{update(1, "task")}
 	c := receive(t, h.r.calls)
 	c.finish <- runner.Result{Text: "final answer"}
 	h.sent(t, "final answer")
-	// /status is handled after the failed delivery has been consumed only once
-	// that failure appears in its reply. Repeat requests instead of sleeping.
-	for id := int64(2); id < 5; id++ {
-		h.tg.updates <- []telegram.Update{update(id, "/status")}
-		found := false
-		for !found {
-			text := receive(t, h.tg.sent)
-			if strings.HasPrefix(text, "Current project: ") {
-				found = true
-				if strings.Contains(text, "Failed or uncertain replies: 1") {
-					goto failed
-				}
-			}
-		}
-	}
-	t.Fatal("delivery failure never appeared in status")
-failed:
+
+	h.tg.updates <- []telegram.Update{update(2, "/status")}
+	status := h.delivered(t, "Failed or uncertain replies: 1")
+	resend := buttonData(t, status, "Resend failed replies")
 	assertNoCalls(t, h)
-	// Retry advances the Telegram reply state, never the cake task queue.
-	h.tg.updates <- []telegram.Update{update(100, "/retry")}
+
+	// The status Resend button advances the Telegram reply state, never the
+	// cake task queue.
+	h.tg.updates <- []telegram.Update{callbackUpdate(3, status.ID, resend)}
 	h.sent(t, "final answer")
-	h.offset(t, 101)
+	h.sent(t, "Resending Telegram replies for p.")
+	h.offset(t, 4)
 	h.stop(t)
 	assertNoCalls(t, h)
 }
@@ -1154,55 +1161,13 @@ func TestNewCommandFollowsReplyRouting(t *testing.T) {
 	}
 }
 
-func TestResumeCommandsFollowReplyRouting(t *testing.T) {
-	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, func(d *state.Data) {
-		d.ReplyIndex = []state.ReplyEntry{
-			{MessageID: 900, Project: "cake-repl"},
-			{MessageID: 901, Project: "cake"},
-		}
-		d.Lanes = map[string]*state.Lane{
-			"cake": {
-				Held:    true,
-				Pending: []state.Job{{UpdateIDs: []int64{10}, ChatID: testOwner, Project: "cake", Prompt: "cake pending"}},
-			},
-			"cake-repl": {
-				Held:    true,
-				Pending: []state.Job{{UpdateIDs: []int64{11}, ChatID: testOwner, Project: "cake-repl", Prompt: "repl pending"}},
-			},
-		}
-	}, "", nil, nil)
-
-	h.tg.updates <- []telegram.Update{replyUpdate(1, 900, "/resume")}
-	h.sent(t, "cake-repl · Resumed. Its pending messages will run now.")
-	repl := receive(t, h.r.calls)
-	if repl.prompt != "repl pending" || repl.dir != h.dirs["cake-repl"] {
-		t.Fatalf("repl run = %+v", repl)
-	}
-	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || !lane.Held {
-		t.Fatalf("cake lane = %#v, want still held", lane)
-	}
-	if lane := h.b.Store.Data.Lanes["cake-repl"]; lane == nil || lane.Held || lane.Active == nil || len(lane.Pending) != 0 {
-		t.Fatalf("cake-repl lane = %#v, want resumed and running", lane)
+func TestRemovedCommandNamesAreUnknown(t *testing.T) {
+	h := newHarness(t, nil, "", nil)
+	for i, text := range []string{"/resume", "/continue", "/resume all", "/retry"} {
+		h.tg.updates <- []telegram.Update{update(int64(i+1), text)}
+		h.sent(t, "Unknown command. Use /help.")
 	}
 	assertNoCalls(t, h)
-
-	// /continue is the compatibility alias and follows the same reply routing.
-	h.tg.updates <- []telegram.Update{replyUpdate(2, 901, "/continue")}
-	h.sent(t, "cake · Resumed. Its pending messages will run now.")
-	if lane := h.b.Store.Data.Lanes["cake"]; lane == nil || lane.Held || len(lane.Pending) != 1 {
-		t.Fatalf("cake lane after /continue = %#v, want released and queued", lane)
-	}
-	assertNoCalls(t, h)
-
-	repl.finish <- runner.Result{Text: "repl done"}
-	h.sent(t, "repl done")
-	cake := receive(t, h.r.calls)
-	if cake.prompt != "cake pending" || cake.dir != h.dirs["cake"] {
-		t.Fatalf("cake run = %+v", cake)
-	}
-	cake.finish <- runner.Result{Text: "cake done"}
-	h.sent(t, "cake done")
-
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
@@ -1412,28 +1377,26 @@ func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 }
 
 func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
-	h := newHarnessProjects(t, []string{"a", "b", "c"}, func(d *state.Data) {
-		d.Lanes = map[string]*state.Lane{
-			"c": {
-				Held:    true,
-				Pending: []state.Job{{UpdateIDs: []int64{90}, ChatID: testOwner, Project: "c", Prompt: "held task"}},
-			},
-		}
-	}, "", nil, nil)
+	h := newHarnessProjects(t, []string{"a", "b", "c"}, nil, "", nil, nil)
 	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a task")}
+	h.sent(t, "a · Task queued.")
 	a := receive(t, h.r.calls)
 	if a.prompt != "a task" {
 		t.Fatalf("first = %q", a.prompt)
 	}
 	h.tg.updates <- []telegram.Update{update(3, "/project b"), update(4, "b task")}
 	h.sent(t, "b · Task queued.")
-	h.tg.updates <- []telegram.Update{update(5, "/status")}
+	h.tg.updates <- []telegram.Update{update(5, "/project c"), update(6, "c task")}
+	h.sent(t, "c · Task queued.")
+	h.tg.updates <- []telegram.Update{update(7, "/project b"), update(8, "/status")}
 	status := h.sentAll(t,
 		"Current project: b",
 		"b: 1 waiting, next: b task",
 		"Other projects:",
 		"a: working",
-		"c: paused after an error, 1 waiting, next: held task",
+		"c: 1 waiting, next: c task",
+		"b is waiting for a to finish.",
+		"c is waiting for a to finish.",
 	)
 	if !strings.HasPrefix(status, "Current project: b\nb: ") {
 		t.Fatalf("current project not first:\n%s", status)
@@ -1441,13 +1404,15 @@ func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
 	if strings.Index(status, "b: 1 waiting") > strings.Index(status, "a: working") {
 		t.Fatalf("current project not before others:\n%s", status)
 	}
-	h.tg.updates <- []telegram.Update{update(6, "/queue")}
+	h.tg.updates <- []telegram.Update{update(9, "/queue")}
 	queue := h.sentAll(t,
 		"Current project: b",
 		"b: 1 waiting, next: b task",
 		"Other projects:",
 		"a: working",
-		"c: paused after an error, 1 waiting, next: held task",
+		"c: 1 waiting, next: c task",
+		"b is waiting for a to finish.",
+		"c is waiting for a to finish.",
 	)
 	if queue != status {
 		t.Fatalf("/queue = %q, want /status = %q", queue, status)
@@ -1621,11 +1586,12 @@ func TestStatusTruncatesQueuePreview(t *testing.T) {
 	}
 }
 
-func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
+func TestContextMismatchClearsSessionAndNextTaskRunsFresh(t *testing.T) {
 	h := newHarness(t, func(d *state.Data) {
 		d.Sessions["p"] = "stale"
 	}, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	h.sent(t, "Task queued.")
 	p1 := receive(t, h.r.calls)
 	if p1.id != "stale" {
 		t.Fatalf("p1 id = %q", p1.id)
@@ -1634,33 +1600,32 @@ func TestContextMismatchClearsSessionAndCancelRecovers(t *testing.T) {
 	h.sent(t, "Task queued.")
 
 	p1.finish <- contextMismatchResult("stale")
-	h.sentAll(t, "saved session was cleared", "Paused after a failed task")
+	notice := h.delivered(t, "saved session was cleared")
+	assertFailureNotice(t, notice)
 	if _, ok := h.b.Store.Data.Sessions["p"]; ok {
 		t.Fatalf("saved session was not cleared: %#v", h.b.Store.Data.Sessions)
 	}
 
-	// /cancel drops pending work and unholds, but the cleared session must
-	// make the next task start fresh instead of resuming the rejected ID.
-	h.tg.updates <- []telegram.Update{update(3, "/cancel p")}
-	h.sent(t, "No active task. Cleared")
-	h.tg.updates <- []telegram.Update{update(4, "p3")}
-	p3 := receive(t, h.r.calls)
-	if p3.id != "" || p3.prompt != "p3" {
-		t.Fatalf("p3 call = %+v; want fresh conversation", p3)
+	// The cleared session must make the pending task start fresh instead of
+	// resuming the rejected ID.
+	p2 := receive(t, h.r.calls)
+	if p2.id != "" || p2.prompt != "p2" {
+		t.Fatalf("p2 call = %+v; want fresh conversation", p2)
 	}
-	p3.finish <- runner.Result{Text: "p3 done"}
-	h.sent(t, "p3 done")
+	p2.finish <- runner.Result{Text: "p2 done"}
+	h.sent(t, "p2 done")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
 	}
 }
 
-func TestContextMismatchContinueRunsQueuedWorkFresh(t *testing.T) {
+func TestContextMismatchQueuedNewRunsQueuedWorkFresh(t *testing.T) {
 	h := newHarness(t, func(d *state.Data) {
 		d.Sessions["p"] = "stale"
 	}, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	h.sent(t, "Task queued.")
 	p1 := receive(t, h.r.calls)
 	if p1.id != "stale" {
 		t.Fatalf("p1 id = %q", p1.id)
@@ -1672,10 +1637,8 @@ func TestContextMismatchContinueRunsQueuedWorkFresh(t *testing.T) {
 	h.sent(t, "Task queued.")
 
 	p1.finish <- contextMismatchResult("stale")
-	h.sentAll(t, "saved session was cleared", "Paused after a failed task")
-
-	h.tg.updates <- []telegram.Update{update(4, "/continue p")}
-	h.sent(t, "Resumed. Its pending messages will run now.")
+	notice := h.delivered(t, "saved session was cleared")
+	assertFailureNotice(t, notice)
 	h.sent(t, "Started a fresh conversation.")
 	p2 := receive(t, h.r.calls)
 	if p2.id != "" || p2.prompt != "p2" {
@@ -1694,55 +1657,26 @@ func TestOtherInputErrorKeepsSavedSession(t *testing.T) {
 		d.Sessions["p"] = "saved"
 	}, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "p1")}
+	h.sent(t, "Task queued.")
 	p1 := receive(t, h.r.calls)
 	if p1.id != "saved" {
 		t.Fatalf("p1 id = %q", p1.id)
 	}
 	p1.finish <- runner.Result{SessionID: "saved", ExitCode: 3, Stderr: "different input error", Err: errors.New("cake failed")}
-	h.sent(t, "Paused after a failed task")
+	notice := h.delivered(t, "Task stopped: cake failed")
+	assertFailureNotice(t, notice)
 	if got := h.b.Store.Data.Sessions["p"]; got != "saved" {
 		t.Fatalf("session after unrelated input error = %q, want saved", got)
 	}
 
-	h.tg.updates <- []telegram.Update{update(2, "/cancel p")}
-	h.sent(t, "No active task. Cleared")
-	h.tg.updates <- []telegram.Update{update(3, "p2")}
+	h.tg.updates <- []telegram.Update{update(2, "p2")}
+	h.sent(t, "Task queued.")
 	p2 := receive(t, h.r.calls)
 	if p2.id != "saved" || p2.prompt != "p2" {
 		t.Fatalf("p2 call = %+v; want saved session retained", p2)
 	}
 	p2.finish <- runner.Result{Text: "p2 done"}
 	h.sent(t, "p2 done")
-	h.stop(t)
-	if h.err != nil {
-		t.Fatal(h.err)
-	}
-}
-
-func TestFailedLaneIsHeldAndKeepsPendingWork(t *testing.T) {
-	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "p1")}
-	p1 := receive(t, h.r.calls)
-	h.tg.updates <- []telegram.Update{update(2, "p2")}
-	h.sent(t, "Task queued.")
-	p1.finish <- runner.Result{Err: errors.New("boom")}
-	h.sent(t, "Paused after a failed task")
-	assertNoCalls(t, h)
-	h.tg.updates <- []telegram.Update{update(3, "/status")}
-	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
-	h.tg.updates <- []telegram.Update{update(4, "/queue")}
-	h.sentAll(t, "p: paused after an error, 1 waiting, next: p2")
-	h.tg.updates <- []telegram.Update{update(5, "/cancel p")}
-	h.sent(t, "No active task. Cleared")
-	h.tg.updates <- []telegram.Update{update(6, "/queue")}
-	h.sentAll(t, "p: ready")
-	h.tg.updates <- []telegram.Update{update(7, "p3")}
-	p3 := receive(t, h.r.calls)
-	if p3.prompt != "p3" {
-		t.Fatalf("after cancel = %q", p3.prompt)
-	}
-	p3.finish <- runner.Result{Text: "p3 done"}
-	h.sent(t, "p3 done")
 	h.stop(t)
 	if h.err != nil {
 		t.Fatal(h.err)
@@ -1959,15 +1893,24 @@ func TestRestartRecoveryFromLaneState(t *testing.T) {
 		}
 		d.Sessions["p"] = "saved"
 	}, "", nil)
-	h.sent(t, "restarted during your previous task")
+	notice := h.sentAll(t, "restarted during your previous task")
+	if !strings.Contains(notice, "I will not repeat it automatically.") {
+		t.Fatalf("restart notice = %q", notice)
+	}
+	dependent := receive(t, h.r.calls)
+	if dependent.prompt != "dependent" || dependent.id != "saved" {
+		t.Fatalf("dependent call = %+v", dependent)
+	}
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active == nil || lane.Active.Prompt != "dependent" || lane.Held || lane.Failed == nil || lane.Failed.Job.Prompt != "interrupted" || len(lane.Pending) != 0 {
+		t.Fatalf("restart recovery state = %#v", lane)
+	}
+	dependent.finish <- runner.Result{Text: "dependent done"}
+	h.sent(t, "dependent done")
 	h.stop(t)
 	assertNoCalls(t, h)
 	if h.err != nil {
 		t.Fatal(h.err)
-	}
-	lane := h.b.Store.Data.Lanes["p"]
-	if lane.Active != nil || !lane.Held || len(lane.Pending) != 1 || lane.Pending[0].Prompt != "dependent" {
-		t.Fatalf("restart recovery state = %#v", lane)
 	}
 }
 
@@ -2352,76 +2295,39 @@ func TestEditActivePrefixRoutedCoalescedMessagePreservesStripping(t *testing.T) 
 	}
 }
 
-func TestContinueReleasesHeldLaneAndRunsPendingWork(t *testing.T) {
-	h := newHarness(t, nil, "", nil)
-	h.tg.updates <- []telegram.Update{update(1, "p1")}
-	p1 := receive(t, h.r.calls)
-	h.tg.updates <- []telegram.Update{update(2, "p2")}
-	h.sent(t, "Task queued.")
-	p1.finish <- runner.Result{Err: errors.New("boom")}
-	h.sent(t, "Use /resume p")
-	assertNoCalls(t, h)
-	if lane := h.b.Store.Data.Lanes["p"]; !lane.Held || len(lane.Pending) != 1 {
-		t.Fatalf("held lane = %#v", lane)
-	}
-
-	h.tg.updates <- []telegram.Update{update(3, "/continue")}
-	h.sent(t, "Resumed. Its pending messages will run now.")
-	p2 := receive(t, h.r.calls)
-	if p2.prompt != "p2" {
-		t.Fatalf("continued prompt = %q", p2.prompt)
-	}
-	p2.finish <- runner.Result{Text: "p2 done"}
-	h.sent(t, "p2 done")
-	h.stop(t)
-	if h.err != nil {
-		t.Fatal(h.err)
-	}
-}
-
-func TestContinueAllReleasesEveryHeldLane(t *testing.T) {
-	h := newHarnessProjects(t, []string{"a", "b"}, func(d *state.Data) {
-		d.DefaultLane = "a"
-		d.Lanes = map[string]*state.Lane{
-			"a": {Held: true},
-			"b": {Held: true},
-		}
-	}, "", nil, nil)
-	h.tg.updates <- []telegram.Update{update(1, "/continue all")}
-	h.sent(t, "Resumed 2 held lane(s).")
-	for _, name := range []string{"a", "b"} {
-		if lane := h.b.Store.Data.Lanes[name]; lane == nil || lane.Held {
-			t.Fatalf("lane %s still held: %#v", name, lane)
-		}
-	}
-	h.stop(t)
-	if h.err != nil {
-		t.Fatal(h.err)
-	}
-	assertNoCalls(t, h)
-}
-
-func TestRestartHoldCanContinueWithoutReplayingActiveJob(t *testing.T) {
+func TestRestartInterruptionOffersExplicitRetry(t *testing.T) {
 	h := newHarness(t, func(d *state.Data) {
 		d.DefaultLane = "p"
 		d.Lanes = map[string]*state.Lane{
 			"p": {
-				Active:  &state.Job{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "p", Prompt: "interrupted"},
-				Pending: []state.Job{{UpdateIDs: []int64{2}, ChatID: testOwner, Project: "p", Prompt: "dependent"}},
+				Active: &state.Job{UpdateIDs: []int64{1}, ChatID: testOwner, Project: "p", Prompt: "interrupted"},
 			},
 		}
 	}, "", nil)
-	h.sent(t, "restarted during your previous task")
-	h.tg.updates <- []telegram.Update{update(3, "/continue")}
-	h.sent(t, "Resumed. Its pending messages will run now.")
-	c := receive(t, h.r.calls)
-	if c.prompt != "dependent" {
-		t.Fatalf("continued prompt = %q", c.prompt)
+	notice := h.delivered(t, "restarted during your previous task")
+	assertFailureNotice(t, notice)
+	tryAgain := buttonData(t, notice, "Try again")
+	assertNoCalls(t, h)
+	lane := h.b.Store.Data.Lanes["p"]
+	if lane.Active != nil || lane.Held || len(lane.Pending) != 0 || lane.Failed == nil || lane.Failed.Job.Prompt != "interrupted" {
+		t.Fatalf("restart lane = %#v", lane)
 	}
-	c.finish <- runner.Result{Text: "dependent done"}
-	h.sent(t, "dependent done")
+
+	h.tg.updates <- []telegram.Update{update(2, "/status")}
+	h.sentAll(t, "p: ready", "failed: interrupted")
+	h.tg.updates <- []telegram.Update{callbackUpdate(3, notice.ID, tryAgain)}
+	h.sent(t, "Retrying the failed task. Completed changes are not undone")
+	c := receive(t, h.r.calls)
+	if c.prompt != "interrupted" {
+		t.Fatalf("retried prompt = %q", c.prompt)
+	}
+	c.finish <- runner.Result{Text: "interrupted done"}
+	h.sent(t, "interrupted done")
 	h.stop(t)
 	assertNoCalls(t, h)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
 }
 
 func TestCoalesceDisabledRunsEachMessageSeparately(t *testing.T) {
@@ -2607,7 +2513,7 @@ func TestStartupRefusesMovedProjectPath(t *testing.T) {
 	}
 }
 
-func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
+func TestResendKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
 	var logs strings.Builder
 	store := &state.Store{Data: state.Data{
 		Outbox:        make([]state.Reply, state.OutboxLimit),
@@ -2623,7 +2529,7 @@ func TestRetryKeepsFailedRepliesWhenOutboxIsFull(t *testing.T) {
 		Store:  store,
 		Logger: log.New(&logs, "", 0),
 	}
-	b.handle(context.Background(), update(1, "/retry"), &b.Store.Data, &scheduler{names: []string{"p"}})
+	b.handle(context.Background(), update(1, "/resend"), &b.Store.Data, &scheduler{names: []string{"p"}})
 	if len(b.Store.Data.FailedReplies) != 1 || b.Store.Data.FailedReplies[0].Text != "saved output" {
 		t.Fatalf("failed replies = %#v", b.Store.Data.FailedReplies)
 	}
@@ -2654,15 +2560,15 @@ func TestNewAllIsUsageErrorAndAllControlsIgnoreCase(t *testing.T) {
 	}
 }
 
-func TestRetryBarrierSplitsQueueReceiptBurst(t *testing.T) {
+func TestTryAgainBarrierSplitsQueueReceiptBurst(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "first")}
 	first := receive(t, h.r.calls)
 	h.sent(t, "Task queued.")
 	first.finish <- runner.Result{Err: errors.New("boom")}
 	notice := h.delivered(t, "Task stopped: boom")
-	retryData := buttonData(t, notice, "Retry failed task")
-	h.tg.updates <- []telegram.Update{callbackUpdate(2, notice.ID, retryData), update(3, "second")}
+	tryAgain := buttonData(t, notice, "Try again")
+	h.tg.updates <- []telegram.Update{callbackUpdate(2, notice.ID, tryAgain), update(3, "second")}
 	retry := receive(t, h.r.calls)
 	if retry.prompt != "first" {
 		t.Fatalf("retry prompt = %q, want first", retry.prompt)

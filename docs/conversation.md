@@ -53,34 +53,46 @@ its prompt, while a prefix-routed message strips its alias again. A burst's firs
 reply is threaded to its last source message and says how many messages it
 handled.
 
-A failed turn holds its lane, retains its prompt and error, and keeps pending
-follow-ups. Its notice and `/status` offer **Retry failed task**, **Run
-pending**, **Discard failed task**, and a pending-work discard. A changed lane
-expires the old buttons. Retrying may repeat partial file changes; the failed
-task runs alone before queued follow-ups. Failure notices are plain text:
-terminal escape sequences and non-printing control characters are stripped,
-repeated blank lines collapse to one, and notices are cut at 1,500 characters
-with a `… (truncated)` marker. The `/status` retained-error preview applies the
-same sanitization. The service log keeps the captured stderr unchanged for
-diagnosis; with empty stderr the notice keeps cake's exit status and generic
-error text. While a lane is held, new tasks and `/new` for it are refused.
-`/resume` releases the lane, clears the retained
-failure, and runs pending messages without retrying; `/stop` drops all of it
-instead. `/continue` and `/cancel` remain aliases for those commands.
+A failed turn ends that turn; it does not hold the lane. The bridge retains the
+failed prompt, attachments, and a bounded error for `/status` and the failure
+notice. The next ordinary message, `/new`, or already queued follow-up proceeds
+in chat order on the same saved session with the failed turn in history. The
+failure notice offers a single **Try again** button, and `/status` offers the
+same action. Attachments are retained with the failed job.
+
+**Try again** re-enqueues the exact failed prompt and attachments once, behind
+any active turn or queued follow-ups. Retrying may repeat partial file changes;
+a retry runs as its own turn and is never coalesced with later messages. The
+button is bound to the retained failure and bridge run, so a stale tap after a
+newer failure, a successful turn, `/new`, or `/stop` is rejected. Failure
+notices are plain text: terminal escape sequences and non-printing control
+characters are stripped, repeated blank lines collapse to one, and notices are
+cut at 1,500 characters with a `… (truncated)` marker. The `/status`
+retained-error preview applies the same sanitization. The service log keeps the
+captured stderr unchanged for diagnosis; with empty stderr the notice keeps
+cake's exit status and generic error text.
+
+Queued follow-ups continue in order after a failure unless `/stop` (or a queue
+**Withdraw**) removes them. `/stop` is the single interrupt-and-clear control:
+it cancels active work, clears pending messages, and drops the retained failure.
+`/cancel` remains its alias. `/new` starts a fresh conversation after pending
+work and clears the retained failure.
 
 If cake rejects a resume because the saved session's project context changed,
-the bridge clears that lane's saved session before holding it. The next
-continued or new task then starts a fresh conversation instead of failing on the
-same stale session. After a restart, an interrupted active turn is reported and
-its lane is held; the active turn is never automatically rerun. Completed file
-changes remain. `/retry` resends only failed or uncertain Telegram replies, not
-cake work. Cancellation does not undo completed changes.
+the bridge clears that lane's saved session. The next task then starts a fresh
+conversation instead of failing on the same stale session; queued follow-ups
+proceed automatically. After a restart, an interrupted active turn is reported
+once, retained as a failure with **Try again**, and never automatically rerun;
+the lane stays usable and pending follow-ups proceed. Completed file changes
+remain. `/resend` resends only failed or uncertain Telegram replies, not cake
+work; `/status` shows the count and a **Resend failed replies** button when
+needed. Cancellation does not undo completed changes.
 
 ## Routing
 
 Routing is deterministic and never asks a model. A reply to a bridge message
 sent for a project routes to that project. That applies to ordinary text and to
-project controls such as `/new`, `/resume`, and `/stop`; an explicit project
+project controls such as `/new` and `/stop`; an explicit project
 argument wins over the reply. If the reply binding expired or the project is
 unavailable, the bridge saves your input and offers destination buttons. You
 can choose once or dismiss, including after a restart. Otherwise a leading
@@ -108,23 +120,22 @@ label is presentation only; routing still uses the reply index and prefix rules.
 ## Global stop
 
 `/stop all` and `/cancel all` ask before canceling. The confirmation lists the
-affected active, paused, and waiting work and offers **Stop all projects** and
-**Keep working**. It is bound to the work shown: if an active turn, queue, or
-held lane changes before you tap, the old buttons are rejected and nothing is
-stopped. A second tap, a newer `/stop all`, or a bridge restart also expires the
-confirmation. Confirming cancels active work and clears every queue; completed
-changes are not undone. If no lane has work, `/stop all` replies that there is
-nothing to stop.
+affected active and waiting work and offers **Stop all projects** and
+**Keep working**. It is bound to the work shown: if an active turn or queue
+changes before you tap, the old buttons are rejected and nothing is stopped. A
+second tap, a newer `/stop all`, or a bridge restart also expires the
+confirmation. Confirming cancels active work and clears every queue and retained
+failure; completed changes are not undone. If no lane has work, `/stop all`
+replies that there is nothing to stop.
 
 ## Command menu
 
-At startup cake-bot registers `/project`, `/new`, `/status`, `/resume`, `/stop`,
-`/retry`, and `/help` in the owner's private-chat Telegram command menu. `/start`
-and the compatibility aliases (`/switch`, `/queue`, `/continue`, `/cancel`) still
-work when typed but are omitted to keep the menu short. Registration is scoped
-to the owner's chat, retried on every start, and best-effort: a Telegram API
-failure is logged and polling continues, so the commands remain available when
-typed.
+At startup cake-bot registers `/project`, `/new`, `/status`, `/stop`, and `/help`
+in the owner's private-chat Telegram command menu. `/start` and the secondary
+commands (`/switch`, `/queue`, `/cancel`, `/resend`, `/to`, `/bind`) still work
+when typed but are omitted to keep the menu short. Registration is scoped to the
+owner's chat, retried on every start, and best-effort: a Telegram API failure
+is logged and polling continues, so the commands remain available when typed.
 
 ## Private project topics
 
@@ -145,20 +156,20 @@ It caches the bot username in saved state; during a later outage, that cached
 identity keeps existing topic bindings routing, while new topic creation waits
 for a successful identity check. If `getMe` reports a different bot ID, the
 bridge treats it as a new topic namespace: it clears old topic bindings and
-stale Telegram thread/message references from queued work and retained replies,
-then creates topics for the configured projects. A definitive
-`has_topics_enabled=false` disables topic routing, clears the cached bot
-identity, and logs the reason. A rejected bot token fails startup with a clear
+stale Telegram thread/message references from queued work, retained failures,
+and retained replies, then creates topics for the configured projects. A
+definitive `has_topics_enabled=false` disables topic routing, clears the cached
+bot identity, and logs the reason. A rejected bot token fails startup with a clear
 error. When topic routing is disabled, the shared-chat picker remains
 available.
 
 If Telegram loses a topic-creation response, inspect the owner's chat for the
 topic before creating a replacement. Open the intended topic and send
 `/bind <project>` to attach it. Use the same command in a replacement for a
-deleted topic after the active turn finishes. Rebinding redirects queued work
-and retained output addressed to the old topic. Send `/resend` to deliver
-retained replies. The bridge saves creation intent before calling Telegram so
-restarting cannot create a duplicate.
+deleted topic after the active turn finishes. Rebinding redirects queued work,
+retained failures, and retained output addressed to the old topic. Send
+`/resend` to deliver retained replies. The bridge saves creation intent before
+calling Telegram so restarting cannot create a duplicate.
 
 ## Attachments
 
@@ -169,8 +180,8 @@ saved file is private, and the prompt begins with
 messages follow reply, topic, and default routing; a caption is prompt content
 and cannot carry a command or project alias. Files are capped at 10 MB. Voice,
 audio, video, stickers, and other media receive a clear rejection. Unreferenced
-files expire after seven days at startup; queued, active, failed, and pending
-destination choices keep their files.
+files expire after seven days at startup; queued, active, retained failed-task,
+and pending destination choices keep their files.
 
 Documents always stay as file references in the prompt. Saved photos are also
 sent as native `images` path attachments when the lane's `cake serve` owner

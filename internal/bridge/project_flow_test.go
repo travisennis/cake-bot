@@ -177,13 +177,16 @@ func TestPhoneWorkflowAtCapacityOne(t *testing.T) {
 	}
 }
 
-func TestBurstReceiptsAndFailureRecoveryButtons(t *testing.T) {
+func TestBurstReceiptsAndFailureContinuesPendingWork(t *testing.T) {
 	h := newHarness(t, nil, "", nil)
 	h.tg.updates <- []telegram.Update{update(1, "original")}
 	active := receive(t, h.r.calls)
 	h.delivered(t, "Task queued.")
 	h.tg.updates <- []telegram.Update{update(2, "one")}
 	summary := h.delivered(t, "Task queued.")
+	if buttonData(t, summary, "Withdraw 1 waiting message") == "" {
+		t.Fatalf("queue receipt missing Withdraw button: %#v", summary.Buttons)
+	}
 	h.tg.updates <- []telegram.Update{update(3, "two"), update(4, "three")}
 	edit := receive(t, h.tg.edits)
 	if edit.ID != summary.ID || !strings.Contains(edit.Text, "3 follow-ups") {
@@ -195,10 +198,8 @@ func TestBurstReceiptsAndFailureRecoveryButtons(t *testing.T) {
 		}
 	}
 	active.finish <- runner.Result{Err: errors.New("fixture failure")}
-	notice := h.delivered(t, "Paused after a failed task")
-	run := buttonData(t, notice, "Run 3 waiting messages")
-	discard := buttonData(t, notice, "Discard 3 waiting messages")
-	h.tg.updates <- []telegram.Update{callbackUpdate(5, notice.ID, run), callbackUpdate(6, notice.ID, discard)}
+	notice := h.delivered(t, "Task stopped: fixture failure")
+	assertFailureNotice(t, notice)
 	next := receive(t, h.r.calls)
 	if !strings.Contains(next.prompt, "1. one\n2. two\n3. three") {
 		t.Fatal(next.prompt)

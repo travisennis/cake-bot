@@ -277,12 +277,17 @@ func (b *Bridge) bindTopic(m *telegram.Message, d *state.Data, s *scheduler, fie
 		return
 	}
 	if old > 0 && old != m.MessageThreadID {
-		for i := range d.Lanes[name].Pending {
-			j := &d.Lanes[name].Pending[i]
+		lane := d.Lanes[name]
+		for i := range lane.Pending {
+			j := &lane.Pending[i]
 			if j.ThreadID == old {
 				j.ThreadID = m.MessageThreadID
 				j.ReplyToMessageID = 0
 			}
+		}
+		if lane.Failed != nil && lane.Failed.Job.ThreadID == old {
+			lane.Failed.Job.ThreadID = m.MessageThreadID
+			lane.Failed.Job.ReplyToMessageID = 0
 		}
 		for _, replies := range [][]state.Reply{d.Outbox, d.FailedReplies} {
 			for i := range replies {
