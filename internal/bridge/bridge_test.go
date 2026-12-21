@@ -495,7 +495,7 @@ func TestStartupRegistersPrimaryCommands(t *testing.T) {
 		t.Fatalf("registered in chat %d, want owner %d", reg.chatID, testOwner)
 	}
 	want := []telegram.BotCommand{
-		{Command: "project", Description: "Show or switch the default project"},
+		{Command: "project", Description: "Show or choose a project"},
 		{Command: "new", Description: "Start a fresh conversation after pending work"},
 		{Command: "status", Description: "Show project lanes, queues, and delivery failures"},
 		{Command: "stop", Description: "Stop a project or all projects and clear queues"},
@@ -521,23 +521,22 @@ func TestHelpDocumentsLaneQueueAndCoalescingControls(t *testing.T) {
 	h.tg.updates <- []telegram.Update{update(1, "/help")}
 	text := h.sentAll(t, "/help — this help")
 	for _, want := range []string{
+		"Send a task in a project topic or shared chat.",
 		"Consecutive queued tasks run as one turn",
 		"A failed task does not pause the project; its notice offers Try again.",
-		"/project [name] — show project buttons or set the default project",
-		"/switch [name] — alias for /project",
-		"/new [project]",
-		"/status — current project first, other projects below",
-		"/queue — alias for /status",
-		"/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)",
-		"/resend — resend failed Telegram replies",
-		"/bind <project> — attach this topic to a project (topic mode)",
-		"With several projects, project replies start with the project name.",
+		"/project — show projects; with topics, open a project topic",
+		"/new — start a fresh conversation in a project topic after pending work",
+		"/status — show lane state and delivery failures; in a topic, only that project (/queue)",
+		"/stop — stop the project topic's lane and clear its queue (/cancel); /stop all confirms first",
+		"/resend — resend failed Telegram replies, shown in /status (may duplicate)",
+		"With topics, use General for the overview and /stop all.",
+		"With several projects in shared chat, replies start with the project name.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
 		}
 	}
-	for _, gone := range []string{"/resume", "/continue", "/retry"} {
+	for _, gone := range []string{"/resume", "/continue", "/retry", "/to ", "/bind", "/switch"} {
 		if strings.Contains(text, gone) {
 			t.Fatalf("help still documents %q:\n%s", gone, text)
 		}
@@ -856,7 +855,7 @@ func TestProjectPickerRejectsUnknownAndUnauthorizedCallbacks(t *testing.T) {
 	picker := h.delivered(t, "Tap a project to switch")
 
 	h.tg.updates <- []telegram.Update{callbackUpdate(2, picker.ID, "project:gone")}
-	if answer := receive(t, h.tg.answered); answer.Text != "That project is no longer configured. Use /switch." {
+	if answer := receive(t, h.tg.answered); answer.Text != "That project is no longer configured. Use /project." {
 		t.Fatalf("stale callback answer = %#v", answer)
 	}
 	if h.b.Store.Data.DefaultLane != "a" {

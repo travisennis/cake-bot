@@ -38,7 +38,7 @@ func TestOperationalRepliesEscapeHTMLInHTMLMode(t *testing.T) {
 	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
 		b.Config.Telegram = config.Telegram{Format: "html"}
 	})
-	h.tg.updates <- []telegram.Update{update(1, "/help")}
+	h.tg.updates <- []telegram.Update{update(1, "/to")}
 	message := h.delivered(t, "/to")
 	if message.ParseMode != "HTML" {
 		t.Fatalf("parse mode = %q, want HTML", message.ParseMode)

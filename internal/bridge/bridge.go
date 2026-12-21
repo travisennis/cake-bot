@@ -39,12 +39,21 @@ type Telegram interface {
 // primaryCommands is the owner's Telegram command menu. Compatibility aliases
 // remain usable when typed but are omitted to keep the menu short.
 var primaryCommands = []telegram.BotCommand{
-	{Command: "project", Description: "Show or switch the default project"},
+	{Command: "project", Description: "Show or choose a project"},
 	{Command: "new", Description: "Start a fresh conversation after pending work"},
 	{Command: "status", Description: "Show project lanes, queues, and delivery failures"},
 	{Command: "stop", Description: "Stop a project or all projects and clear queues"},
 	{Command: "help", Description: "Show commands and routing"},
 }
+
+const helpText = "Send a task in a project topic or shared chat. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win. A failed task does not pause the project; its notice offers Try again.\n" +
+	"/project — show projects; with topics, open a project topic\n" +
+	"/new — start a fresh conversation in a project topic after pending work\n" +
+	"/status — show lane state and delivery failures; in a topic, only that project (/queue)\n" +
+	"/stop — stop the project topic's lane and clear its queue (/cancel); /stop all confirms first\n" +
+	"/resend — resend failed Telegram replies, shown in /status (may duplicate)\n" +
+	"/help — this help\n" +
+	"With topics, use General for the overview and /stop all. With several projects in shared chat, replies start with the project name."
 
 type Runner interface {
 	Run(context.Context, runner.Request, runner.Events) runner.Result
@@ -917,9 +926,13 @@ func (b *Bridge) enqueueReplies(replies []state.Reply) error {
 }
 
 // projectLabel returns the visible destination for a project-addressed reply.
-// A single-project chat omits it because there is no ambiguity.
-func (b *Bridge) projectLabel(project string) string {
+// A single-project chat and the project's own topic omit it because there is
+// no ambiguity; shared chat and cross-project contexts keep it.
+func (b *Bridge) projectLabel(project string, threadID int64) string {
 	if project == "" || len(b.Config.Projects) < 2 {
+		return ""
+	}
+	if threadID > 0 && b.topicBot != "" && b.Store != nil && b.Store.Data.Topics[project] == threadID {
 		return ""
 	}
 	return project + " · "
@@ -934,7 +947,7 @@ func (b *Bridge) replyTo(chat int64, text string, replyToMessageID int64, projec
 }
 
 func (b *Bridge) queueInThread(chat int64, text string, replyToMessageID, threadID int64, project string, buttons [][]state.Button, markdown bool) {
-	prefix := b.projectLabel(project)
+	prefix := b.projectLabel(project, threadID)
 	parseMode := ""
 	if b.Config.Telegram.Format == "html" {
 		if markdown {
@@ -1213,12 +1226,16 @@ func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery,
 		}
 	}
 	if !projectConfigured(name, s.names) {
-		b.answerCallback(ctx, cq.ID, "That project is no longer configured. Use /switch.")
+		b.answerCallback(ctx, cq.ID, "That project is no longer configured. Use /project.")
 		return
 	}
-	if cq.Message.MessageThreadID != 0 || b.targetThread(name) > 0 {
-		b.topicDirectory(cq.Message, d, s)
-		b.answerCallback(ctx, cq.ID, "Open the project from the directory.")
+	if b.hasTopics() || cq.Message.MessageThreadID != 0 {
+		if b.topicBot != "" && d.Topics[name] > 0 {
+			b.topicDirectory(cq.Message, d, s)
+			b.answerCallback(ctx, cq.ID, "Open the project from /project.")
+		} else {
+			b.answerCallback(ctx, cq.ID, "No topic is bound to "+name+". Open a new topic and send /bind "+name+".")
+		}
 		return
 	}
 	d.DefaultLane = name
@@ -1339,22 +1356,30 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 	}
 	command := strings.SplitN(fields[0], "@", 2)[0]
 	topic := b.topicProject(m.MessageThreadID)
+	inGeneralTopics := topic == "" && m.MessageThreadID == 0 && b.hasTopics()
 	switch command {
 	case "/bind":
 		b.bindTopic(m, d, s, fields)
 		return
 	case "/start":
-		if len(s.names) == 1 {
-			reply("You’re in " + d.DefaultLane + ". Send a task.")
-		} else if b.hasTopics() {
+		switch {
+		case topic != "":
+			reply("You’re in " + topic + ". Send a task.")
+		case b.hasTopics():
 			b.topicDirectory(m, d, s)
-		} else {
+		case len(s.names) == 1:
+			reply("You’re in " + d.DefaultLane + ". Send a task.")
+		default:
 			b.updateDirectory(d)
 			b.sendProjectPicker(m, d, s)
 		}
 	case "/help":
-		reply("Send a task to work in the default project. Follow-ups continue its conversation. Consecutive queued tasks run as one turn; later messages win. A failed task does not pause the project; its notice offers Try again.\n/project [name] — show project buttons or set the default project\n/switch [name] — alias for /project\n/new [project] — start a fresh conversation after pending work\n/status — current project first, other projects below\n/queue — alias for /status\n/stop [project|all] — stop lanes and clear queues; all confirms first (alias /cancel)\n/resend — resend failed Telegram replies, shown in /status (may duplicate)\n/to <project> <task> — send once without switching\n/bind <project> — attach this topic to a project (topic mode)\n/help — this help\nBare /cancel now stops one project. Use /stop all to stop every project.\nWith several projects, project replies start with the project name.")
+		reply(helpText)
 	case "/project", "/switch":
+		if b.hasTopics() {
+			b.topicDirectory(m, d, s)
+			return
+		}
 		if len(fields) == 1 {
 			b.sendProjectPicker(m, d, s)
 			return
@@ -1365,6 +1390,14 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 		}
 		b.routeInput(ctx, u, d, s, "/switch", fields[1], "", nil, nil)
 	case "/to":
+		if b.hasTopics() {
+			if topic != "" {
+				reply("Inside a project topic, tasks go to " + topic + ". Send the task directly.")
+			} else {
+				reply("Open a project topic to send a task.")
+			}
+			return
+		}
 		if len(fields) < 3 {
 			reply("Usage: /to <project> <task>")
 			return
@@ -1372,6 +1405,31 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 		task := oneOffPrompt(text, fields)
 		b.routeInput(ctx, u, d, s, "", fields[1], task, nil, nil)
 	case "/new", "/stop", "/cancel":
+		isStop := command != "/new"
+		if topic != "" {
+			if len(fields) > 1 {
+				if isStop && strings.EqualFold(fields[1], "all") {
+					reply("Open General for controls that affect all projects.")
+				} else {
+					reply("Inside a project topic, " + command + " applies only to " + topic + ". Send it without a project argument.")
+				}
+				return
+			}
+			b.applyInput(ctx, m, u.UpdateID, d, s, command, topic, "", nil, nil, false)
+			return
+		}
+		if inGeneralTopics {
+			if isStop && len(fields) == 2 && strings.EqualFold(fields[1], "all") {
+				b.requestStopAll(m, d, s)
+				return
+			}
+			if isStop {
+				reply("Open a project topic to stop that project, or use /stop all to stop every project.")
+			} else {
+				reply("Open a project topic to start a fresh conversation.")
+			}
+			return
+		}
 		if len(fields) > 2 {
 			reply("Usage: " + command + " [project]")
 			return
@@ -1390,6 +1448,14 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 		}
 		b.routeInput(ctx, u, d, s, command, fieldArg(fields), "", nil, nil)
 	case "/status", "/queue":
+		if b.hasTopics() && len(fields) > 1 {
+			if topic != "" {
+				reply("Inside a project topic, " + command + " shows only " + topic + ". Send it without a project argument.")
+			} else {
+				reply(command + " does not take a project argument in General.")
+			}
+			return
+		}
 		b.showStatus(m, d, s, topic)
 	case "/resend":
 		b.resendFailedReplies(m, d)
@@ -1604,6 +1670,25 @@ func statusText(d *state.Data, s *scheduler) string {
 	}
 	lines = append(lines, fmt.Sprintf("Failed or uncertain replies: %d", len(d.FailedReplies)))
 	return strings.Join(lines, "\n")
+}
+
+func projectOverviewText(d *state.Data, s *scheduler) string {
+	lines := make([]string, 0, len(s.names)+1)
+	for _, name := range s.names {
+		lines = append(lines, statusLaneLine(name, d.Lanes[name], s.running[name]))
+	}
+	lines = append(lines, fmt.Sprintf("Failed or uncertain replies: %d", len(d.FailedReplies)))
+	return strings.Join(lines, "\n")
+}
+
+func (b *Bridge) topicOverview(d *state.Data, s *scheduler) string {
+	text := projectOverviewText(d, s)
+	for _, name := range s.names {
+		if why := waitReason(d, s, name, b.Config.Lanes.MaxConcurrent); why != "" {
+			text += "\n" + why
+		}
+	}
+	return text
 }
 
 func statusLaneLine(name string, lane *state.Lane, run *jobRun) string {

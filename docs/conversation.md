@@ -9,8 +9,9 @@ Each project has a lane with its own saved conversation. One turn runs per lane;
 `lanes.max_concurrent` caps total concurrent turns and defaults to `1`. Up to
 `lanes.max_pending_per_project` messages wait per lane, default `20`. A message
 over the cap gets a queue-full reply and is not queued. `/status` shows the
-current project first, then the other projects, with a short next-prompt
-preview; `/queue` is an alias. While a turn is active, Telegram shows a typing
+current project topic's lane, the flat overview in General, or the current
+project first in shared chat, with a short next-prompt preview; `/queue` is an
+alias. While a turn is active, Telegram shows a typing
 action refreshed every few seconds, and `/status` adds `working` with the
 elapsed time, the last observed tool name, and `compacting context (~N tokens
 before) for Xs` while Cake is compacting. Live progress stays in memory and
@@ -90,32 +91,36 @@ needed. Cancellation does not undo completed changes.
 
 ## Routing
 
-Routing is deterministic and never asks a model. A reply to a bridge message
-sent for a project routes to that project. That applies to ordinary text and to
-project controls such as `/new` and `/stop`; an explicit project
-argument wins over the reply. If the reply binding expired or the project is
-unavailable, the bridge saves your input and offers destination buttons. You
-can choose once or dismiss, including after a restart. Otherwise a leading
-configured alias such as `cake: ...` (case-insensitive) routes one message and
-is removed from the prompt. Everything else goes to the default project. An
-unknown alias stays in the prompt and uses the default. Explicit names and
-prefixes prefer exact spelling, then a unique case-insensitive match. Ambiguous
-names and invalid explicit targets open a picker. Set `routing.reply` or
-`routing.prefix` to `false` to disable that rule.
+Routing is deterministic and never asks a model. Shared chat is single-project
+mode and the fallback when project topics are off or unavailable; private
+project topics are the primary multi-project mode.
 
-In a shared chat with several projects, the pinned current-project message has
-a **Switch project** button. `/project` or `/switch` sends an inline keyboard
-with one button per alias. A tap sets the durable default project, confirms it,
-and leaves every lane's queue and running turn untouched. The picker never
-invokes cake. Buttons identify the configured alias, so a stale button for a
-removed project is rejected. `/project cake` and `/switch cake` remain text
-shortcuts.
+In shared chat, an explicit project argument on a project control wins over a
+reply to a bridge message sent for a project. That reply routes ordinary text
+and controls such as `/new` and `/stop` to its project. If the binding expired
+or the project is unavailable, the bridge saves the input and offers
+destination buttons. You can choose once or dismiss, including
+after a restart. Otherwise a leading configured alias such as `cake: ...`
+(case-insensitive) routes one message and is removed from the prompt.
+Everything else goes to the default project. Unknown aliases stay in the
+prompt and use the default. Exact names beat unique case-insensitive matches;
+ambiguous names and invalid explicit targets open a picker. Set
+`routing.reply` or `routing.prefix` to `false` to disable that rule.
 
-When more than one project is configured, every project-addressed reply starts
-with `project · `, including queue acknowledgements, project-control
-confirmations, errors, and assistant output. This keeps a late result from
-another lane recognizable. A single-project chat omits the label. The visible
-label is presentation only; routing still uses the reply index and prefix rules.
+In shared chat with several projects, the pinned current-project message has a
+**Switch project** button. `/project` (and its silent alias `/switch`) sends an
+inline keyboard with one button per alias. A tap sets the durable default
+project, confirms it, and leaves every lane's queue and running turn untouched.
+The picker never invokes cake. Buttons identify the configured alias, so a
+stale button for a removed project is rejected; `/project cake` remains a text
+shortcut.
+
+When more than one project is configured in shared chat, every
+project-addressed reply starts with `project · `, including queue
+acknowledgements, project-control confirmations, errors, and assistant output.
+This keeps a late result from another lane recognizable. A single-project chat
+and a project's own topic omit the label. The visible label is presentation
+only; routing still uses the reply index and prefix rules.
 
 ## Global stop
 
@@ -126,30 +131,54 @@ changes before you tap, the old buttons are rejected and nothing is stopped. A
 second tap, a newer `/stop all`, or a bridge restart also expires the
 confirmation. Confirming cancels active work and clears every queue and retained
 failure; completed changes are not undone. If no lane has work, `/stop all`
-replies that there is nothing to stop.
+replies that there is nothing to stop. Global stop is available from General
+and shared chat; inside a project topic, `/stop all` directs the owner to
+General.
 
 ## Command menu
 
 At startup cake-bot registers `/project`, `/new`, `/status`, `/stop`, and `/help`
-in the owner's private-chat Telegram command menu. `/start` and the secondary
-commands (`/switch`, `/queue`, `/cancel`, `/resend`, `/to`, `/bind`) still work
-when typed but are omitted to keep the menu short. Registration is scoped to the
-owner's chat, retried on every start, and best-effort: a Telegram API failure
-is logged and polling continues, so the commands remain available when typed.
+in the owner's private-chat Telegram command menu. `/start` and typed
+compatibility aliases (`/queue`, `/cancel`, `/resend`) still work but are
+omitted to keep the menu short. `/switch` remains a silent alias for `/project`.
+Legacy `/to <project> <task>` is omitted from help and the menu; it still works
+only as a one-off in shared chat and is rejected in topic mode. Registration is
+scoped to the owner's chat, retried on every start, and best-effort: a Telegram
+API failure is logged and polling continues, so the commands remain available
+when typed.
 
 ## Private project topics
 
-Enable forum topics for your bot in Telegram, check that `-check-bot` reports
-`has_topics_enabled: true`, then set `routing.topics` to `"auto"` and restart
-the bridge. The default is `"off"`. The bridge provisions one topic per project
-and reuses the saved binding and Cake conversation on restart. Open the command
-menu and tap **project** to get the directory. Each button opens the
-corresponding topic and shows its work state.
+Private project topics are the primary mode when several projects are
+configured. Fresh setup writes `routing.topics: "auto"` when it has two or more
+projects and token verification's `getMe` reports `has_topics_enabled: true`;
+single-project or unsupported setups write `"off"`. Existing configurations
+are left alone except an explicit `-force` rewrite. To opt an existing
+multi-project chat in, set `routing.topics` to `"auto"` and restart. Setup does
+not create topics: at startup the bridge verifies capability, creates or reuses
+one private forum topic per project, and saves each binding; it reuses the
+saved binding and Cake conversation on restart. When topic mode is off or
+unavailable, shared chat and its picker remain in use. `-check-bot` reports
+`username`, `has_topics_enabled`, and `allows_users_to_create_topics`.
 
-In a project topic, text and project controls address that project. In General
-with several projects, sending ordinary text opens a one-time destination
-picker. Output, queue notices and resends go to the selected topic. When private
-topics are unavailable, the shared-chat picker remains available.
+Inside a bound project topic, the topic's project is authoritative. Reply
+metadata, leading aliases, and explicit project arguments cannot redirect work
+out of it; a prefix such as `other: ...` stays in the prompt. `/new`, `/status`,
+and `/stop` (with aliases `/queue` and `/cancel`) are self-scoped and accept no
+project argument; `/stop all` points to General. `/status` shows only that lane,
+and replies in the project's own topic omit `project · `. The **All projects**
+button on topic status posts the flat overview in General. `/project` shows the
+topic directory without changing a default project.
+
+General is the topic-mode lobby and has no current or default project.
+`/project` shows tappable rows for every project with its lane state, opening
+the project's topic. `/status` is a flat all-project overview without current
+or other framing. Ordinary text or attachments open a one-time destination
+picker; the selected task runs in that project's topic, a General acknowledgement
+keeps its `project · ` label, and topic output omits it. `/new` and bare
+`/stop` direct the owner to a project topic, while `/stop all` and `/cancel all`
+remain available from General. General navigation never changes the default
+lane; that legacy selection is used only in shared chat.
 
 At startup the bridge retries a transient `getMe` failure with bounded backoff.
 It caches the bot username in saved state; during a later outage, that cached
@@ -164,12 +193,13 @@ error. When topic routing is disabled, the shared-chat picker remains
 available.
 
 If Telegram loses a topic-creation response, inspect the owner's chat for the
-topic before creating a replacement. Open the intended topic and send
-`/bind <project>` to attach it. Use the same command in a replacement for a
-deleted topic after the active turn finishes. Rebinding redirects queued work,
-retained failures, and retained output addressed to the old topic. Send
-`/resend` to deliver retained replies. The bridge saves creation intent before
-calling Telegram so restarting cannot create a duplicate.
+topic before creating a replacement. Open a manually created or replacement
+topic and send `/bind <project>` to attach it. Use the same repair command after
+a topic is deleted and the active turn finishes. A project row without a bound
+topic points to this repair. Rebinding redirects queued work, retained failures,
+and retained output addressed to the old topic. Send `/resend` to deliver
+retained replies. The bridge saves creation intent before calling Telegram so
+restarting cannot create a duplicate.
 
 ## Attachments
 
@@ -177,7 +207,9 @@ A document or photo with an optional caption is downloaded before routing and
 before the task is queued. The largest available photo rendition is used. The
 saved file is private, and the prompt begins with
 `[telegram attachment: /absolute/path]` followed by the caption. Attachment
-messages follow reply, topic, and default routing; a caption is prompt content
+messages in a bound topic go to that project, in General open the destination
+picker, and in shared chat follow reply, prefix, and default routing; a caption
+is prompt content
 and cannot carry a command or project alias. Files are capped at 10 MB. Voice,
 audio, video, stickers, and other media receive a clear rejection. Unreferenced
 files expire after seven days at startup; queued, active, retained failed-task,

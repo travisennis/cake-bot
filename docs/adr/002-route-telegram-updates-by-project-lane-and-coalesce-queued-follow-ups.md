@@ -261,3 +261,10 @@ queued follow-ups continue, and retry is an explicit **Try again** action. The
 per-project lanes, deterministic routing, bounded coalescing, and restart-safety
 invariant (never automatically replay an interrupted or failed task) remain in
 force.
+
+[ADR-008](008-make-project-topics-the-primary-multi-project-mode.md) makes
+private project topics the primary multi-project mode and removes General's
+current/default-lane assumption. Fresh multi-project setup selects topics when
+Telegram reports support; General is a lobby that opens topics and does not
+mutate a default; shared chat remains the single-project and fallback mode.
+Per-project lanes, coalescing, reply/prefix routing, and restart safety remain.

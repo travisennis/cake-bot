@@ -77,7 +77,7 @@ func (b *Bridge) setupTopics(ctx context.Context, d *state.Data, names []string)
 		}
 		id, err := b.Telegram.CreateTopic(ctx, b.Config.OwnerID, title)
 		if err != nil {
-			b.reply(b.Config.OwnerID, fmt.Sprintf("Topic creation for %s was unsuccessful or uncertain. You can select it in the shared chat, or open the intended topic and send /bind %s.", name, name))
+			b.reply(b.Config.OwnerID, fmt.Sprintf("Topic creation for %s was unsuccessful or uncertain. Open the intended topic and send /bind %s, or use /project to see available projects.", name, name))
 		} else {
 			d.Topics[name] = id
 		}

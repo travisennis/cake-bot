@@ -248,7 +248,7 @@ func (m ProjectManager) Add(opts AddOptions) error {
 		fmt.Fprintln(m.out(), "Restart the bridge to apply the configuration: cake-bot service restart")
 	}
 	if defaultChanged {
-		fmt.Fprintln(m.out(), "The configuration default changed; the running bridge keeps its current project. Use /switch to change it now.")
+		fmt.Fprintln(m.out(), "The configuration default changed; the running bridge keeps its current shared-chat default. Use /project to change it now.")
 	}
 	return nil
 }

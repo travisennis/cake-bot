@@ -65,6 +65,19 @@ func (f *fakeTelegram) DiscoverOwner(string) (int64, error) {
 	return f.owner, f.err
 }
 
+func testSetupDeps(out io.Writer, tg *fakeTelegram, token string) Deps {
+	return Deps{
+		Out:        out,
+		LookPath:   func(string) (string, error) { return "/usr/bin/cake", nil },
+		Getenv:     func(string) string { return "" },
+		Getwd:      os.Getwd,
+		Executable: func() (string, error) { return "/usr/bin/cake-bot", nil },
+		ReadSecret: func(string) (string, error) { return token, nil },
+		Telegram:   tg,
+		Commands:   &fakeCommands{},
+	}
+}
+
 func testPaths(t *testing.T, goos string) Paths {
 	t.Helper()
 	root := t.TempDir()
@@ -731,6 +744,100 @@ func TestSetupUsesProjectFlagsAndOwner(t *testing.T) {
 	}
 	if cfg.DefaultProject != "two" || len(cfg.Projects) != 2 || cfg.OwnerID != 123 {
 		t.Fatalf("config = %+v", cfg)
+	}
+	if cfg.Routing.Topics != "off" {
+		t.Fatalf("topics without Telegram capability = %q, want off", cfg.Routing.Topics)
+	}
+}
+
+func TestSetupEnablesTopicsForMultipleProjectsWhenSupported(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	first := t.TempDir()
+	second := t.TempDir()
+	tg := &fakeTelegram{info: telegram.BotInfo{Username: "fixture_bot", HasTopicsEnabled: true}}
+	var out strings.Builder
+	err := Run(Options{
+		Paths:          paths,
+		OwnerID:        123,
+		Projects:       []Project{{Alias: "one", Path: first}, {Alias: "two", Path: second}},
+		DefaultProject: "one",
+		CakeBinary:     "/usr/bin/cake",
+		Service:        false,
+	}, testSetupDeps(&out, tg, "123:secret-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Routing.Topics != "auto" {
+		t.Fatalf("topics = %q, want auto", cfg.Routing.Topics)
+	}
+	if tg.verifyCalls != 1 || tg.ownerCalls != 0 {
+		t.Fatalf("telegram calls = %d/%d, want 1/0", tg.verifyCalls, tg.ownerCalls)
+	}
+}
+
+func TestSetupLeavesTopicsOffForSingleProjectEvenWhenSupported(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	project := t.TempDir()
+	tg := &fakeTelegram{info: telegram.BotInfo{Username: "fixture_bot", HasTopicsEnabled: true}}
+	var out strings.Builder
+	err := Run(Options{
+		Paths:      paths,
+		OwnerID:    123,
+		Projects:   []Project{{Alias: "one", Path: project}},
+		CakeBinary: "/usr/bin/cake",
+		Service:    false,
+	}, testSetupDeps(&out, tg, "123:secret-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Routing.Topics != "off" {
+		t.Fatalf("single-project topics = %q, want off", cfg.Routing.Topics)
+	}
+}
+
+func TestSetupForceRecomputesTopicsForMultipleProjects(t *testing.T) {
+	paths := testPaths(t, "darwin")
+	project := t.TempDir()
+	writeTestConfig(t, paths.ConfigPath, paths.StatePath, project)
+	if err := os.WriteFile(paths.TokenPath, []byte("123:existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := t.TempDir()
+	second := t.TempDir()
+	tg := &fakeTelegram{info: telegram.BotInfo{Username: "fixture_bot", HasTopicsEnabled: true}}
+	var out strings.Builder
+	err := Run(Options{
+		Paths:          paths,
+		OwnerID:        123,
+		Projects:       []Project{{Alias: "one", Path: first}, {Alias: "two", Path: second}},
+		DefaultProject: "one",
+		CakeBinary:     "/usr/bin/cake",
+		Service:        false,
+		Force:          true,
+	}, testSetupDeps(&out, tg, "unused"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Routing.Topics != "auto" {
+		t.Fatalf("forced topics = %q, want auto", cfg.Routing.Topics)
+	}
+	if len(cfg.Projects) != 2 {
+		t.Fatalf("forced projects = %v", cfg.Projects)
+	}
+	if tg.verifyCalls != 1 {
+		t.Fatalf("verify calls = %d, want 1", tg.verifyCalls)
 	}
 }
 

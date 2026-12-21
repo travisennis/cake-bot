@@ -111,3 +111,12 @@ recovery buttons apply to the displayed pending work and expire on restart.
 released. `/new` and `/stop` keep the reply, explicit-argument, and topic
 routing above; `/stop` is the single interrupt-and-clear control and `/resend`
 now names Telegram delivery recovery.
+
+[ADR-008](008-make-project-topics-the-primary-multi-project-mode.md) makes a
+bound project topic authoritative: explicit project arguments, replies, and
+prefixes cannot redirect work out of it. `/new`, `/status`, and `/stop` are
+self-scoped and argument-free inside a topic; General becomes a lobby without a
+current/default lane and keeps `/stop all`. Shared chat keeps the reply and
+explicit-argument routing above. `/bind` remains the topic repair command,
+`/project` is the advertised navigation command, and `/switch` remains a silent
+alias.

@@ -183,6 +183,10 @@ func Run(opts Options, deps Deps) error {
 	if err != nil {
 		return err
 	}
+	topics := "off"
+	if info.HasTopicsEnabled && len(projects) > 1 {
+		topics = "auto"
+	}
 	cfg := config.Config{
 		OwnerID:        ownerID,
 		Projects:       projects,
@@ -190,7 +194,7 @@ func Run(opts Options, deps Deps) error {
 		CakeBinary:     cakeBinary,
 		StatePath:      opts.Paths.StatePath,
 		Lanes:          config.Lanes{MaxConcurrent: 1, MaxPendingPerProject: 20, MaxResidentOwners: 4, Coalesce: true},
-		Routing:        config.Routing{Topics: "off", Reply: true, Prefix: true},
+		Routing:        config.Routing{Topics: topics, Reply: true, Prefix: true},
 		Telemetry:      config.Telemetry{Footer: true},
 		Telegram:       config.Telegram{Format: "html"},
 	}

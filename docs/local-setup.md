@@ -40,9 +40,16 @@ cake-bot setup
 
 Setup prompts for the token without echoing it, verifies it with `getMe`, asks
 you to send `/start` in the bot's private chat, and records your numeric owner
-ID. With no `-project` flag, the current directory becomes the first project
-alias, derived from its basename. Use `-project` to add projects and
-`-default-project` to choose a different default:
+ID. When setup configures two or more projects and `getMe` reports
+`has_topics_enabled: true`, it writes `routing.topics: "auto"`; single-project
+setup and bots without topic support keep `"off"`. Setup does not create
+topics; the bridge creates or reuses one private topic per project at startup.
+Existing configurations are preserved, and only `-force` recomputes this
+default. To enable topics for an existing multi-project setup, set
+`routing.topics` to `"auto"` and restart the bridge. With no `-project` flag,
+the current directory becomes the first project alias, derived from its
+basename. Use `-project` to add projects and `-default-project` to choose a
+different default:
 
 ```sh
 cake-bot setup \
@@ -87,7 +94,8 @@ cake-bot project remove notes -default cake
 `project add` defaults to the current directory when no path is given and
 derives the alias from the directory basename. `-alias` overrides it;
 `-default` changes the configuration default, which selects the initial project
-for new state (the running bridge keeps its live default until `/switch`), and
+for new shared-chat state (the running bridge keeps its live default until
+`/project` changes it in shared chat), and
 `-dry-run` prints the planned change without writing. The command is
 idempotent, rejects case-only alias collisions, duplicate resolved directories,
 the reserved alias `all`, and aliases starting with `-`, backs up the previous
@@ -107,7 +115,8 @@ active task or queued messages. It checks that state before stopping a running
 service, so the refusal does not interrupt the current turn; `-dry-run` reports
 the same blocker without changing anything. A retained failed-task record is
 display/action state only and does not block removal. Clear a busy lane with
-`/stop <alias>` first. The command then stops the service, retires the
+`/stop` in its project topic or `/stop <alias>` in shared chat first. The
+command then stops the service, retires the
 project's saved path, lane, session, topic binding, receipts, queued replies,
 and default selection, and restarts a service that was running. It backs up the
 configuration to `config.json.bak` and the pre-removal state to
@@ -252,8 +261,9 @@ with a warning.
 
 `-check-bot` reads the token in-process, calls `getMe` with a 15-second
 timeout, and prints `username` plus Telegram's `has_topics_enabled` and
-`allows_users_to_create_topics` fields. Check it before enabling private
-project topics. The token is never printed.
+`allows_users_to_create_topics` fields. Setup uses these fields when selecting
+the initial topic setting; check it before enabling topics in an existing
+configuration. The token is never printed.
 
 `-discover-owner` prints sender IDs from private messages to the bot. Send
 `/start`, then use your own ID with `-owner-id`. Do not run discovery while the

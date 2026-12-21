@@ -77,7 +77,18 @@ func (b *Bridge) failureButtons(d *state.Data, s *scheduler, name string) [][]st
 	return [][]state.Button{{{Text: "Try again", CallbackData: actionKey(s, lane, name, "retry")}}}
 }
 
+func (b *Bridge) overviewButtons(d *state.Data) [][]state.Button {
+	if len(d.FailedReplies) == 0 {
+		return nil
+	}
+	return [][]state.Button{{{Text: "Resend failed replies", CallbackData: "resend-replies"}}}
+}
+
 func (b *Bridge) showStatus(m *telegram.Message, d *state.Data, s *scheduler, topic string) {
+	if topic == "" && b.hasTopics() {
+		b.respond(m, b.topicOverview(d, s), "", b.overviewButtons(d))
+		return
+	}
 	name := topic
 	var text string
 	if name == "" {
@@ -115,8 +126,8 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 		b.answerCallback(ctx, cq.ID, "")
 		return true
 	case "overview":
-		b.respond(cq.Message, statusText(d, s), "", nil)
-		b.answerCallback(ctx, cq.ID, "")
+		b.queueInThread(cq.Message.Chat.ID, b.topicOverview(d, s), 0, 0, "", b.overviewButtons(d), false)
+		b.answerCallback(ctx, cq.ID, "Showing all projects in General.")
 		return true
 	}
 	if !strings.HasPrefix(cq.Data, "lane:") && !strings.HasPrefix(cq.Data, "details:") {
@@ -166,7 +177,7 @@ func (b *Bridge) handleProjectAction(ctx context.Context, cq *telegram.CallbackQ
 func (b *Bridge) queueReceipt(m *telegram.Message, d *state.Data, s *scheduler, job state.Job, ack string) {
 	name := job.Project
 	if m.MessageID > 0 {
-		b.enqueueReply(state.Reply{ChatID: m.Chat.ID, Project: name, ThreadID: m.MessageThreadID, ReceiptID: m.MessageID, ReplyToMessageID: m.MessageID, Text: b.projectLabel(name) + "Received."})
+		b.enqueueReply(state.Reply{ChatID: m.Chat.ID, Project: name, ThreadID: m.MessageThreadID, ReceiptID: m.MessageID, ReplyToMessageID: m.MessageID, Text: b.projectLabel(name, m.MessageThreadID) + "Received."})
 	}
 	pending := d.Lanes[name].Pending
 	first := len(pending) - 1
@@ -181,7 +192,7 @@ func (b *Bridge) queueReceipt(m *telegram.Message, d *state.Data, s *scheduler, 
 	if why := waitReason(d, s, name, b.Config.Lanes.MaxConcurrent); why != "" {
 		ack += " " + why
 	}
-	r := state.Reply{ChatID: job.ChatID, ReplyToMessageID: job.ReplyToMessageID, ThreadID: job.ThreadID, Project: name, Text: b.projectLabel(name) + ack, Buttons: b.laneButtons(d, s, name)}
+	r := state.Reply{ChatID: job.ChatID, ReplyToMessageID: job.ReplyToMessageID, ThreadID: job.ThreadID, Project: name, Text: b.projectLabel(name, job.ThreadID) + ack, Buttons: b.laneButtons(d, s, name)}
 	if ids := pending[first].UpdateIDs; len(ids) > 0 {
 		r.BurstID = ids[0]
 	}

@@ -60,9 +60,9 @@ The executable is `bin/cake-bot`; `just install` builds it into `~/bin`. Tests u
    cake-bot setup
    ```
 
-   Setup verifies the token, waits for `/start` in the bot's private chat, records your owner ID, and installs a launchd or systemd user service. Add projects with `-project alias=/absolute/path`, choose a default with `-default-project`, and pass `-service=false` for a foreground-only install.
+   Setup verifies the token, waits for `/start` in the bot's private chat, records your owner ID, and installs a launchd or systemd user service. Add projects with `-project alias=/absolute/path`, choose a default with `-default-project`, and pass `-service=false` for a foreground-only install. A fresh setup with two or more projects enables private project topics automatically when Telegram reports `has_topics_enabled`; otherwise `routing.topics` stays `"off"`.
 
-   After setup, add or remove projects without editing `config.json`:
+   After setup, add or remove projects without editing `config.json`. If you later add a second project to an existing setup, enable topics by setting `routing.topics` to `"auto"` in `config.json` and restarting the bridge.
 
    ```sh
    cake-bot project add [directory] -alias name -default
@@ -81,24 +81,18 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 
 | Message | Behavior |
 | --- | --- |
-| Ordinary text | Route to a project lane and queue a task; consecutive queued tasks run as one cake turn |
-| Document or photo | Save the file privately and queue its caption (or an attachment note) as the task |
-| `/project` | Show the current project and, with several projects, inline buttons for switching |
-| `/project cake` | Set the default project; queued work is unchanged |
-| `/switch` | Alias for `/project`; `/switch cake` selects a project |
-| `/to cake <task>` | Send a single task to cake and keep the current selection |
-| `/bind <project>` | Attach a private project topic to a project (topic mode) |
-| `/new` | Start a fresh conversation in the replied-to project, or the default lane, after its pending work |
-| `/new cake` | Queue a fresh conversation in the named lane after its pending work |
-| `/status`, `/queue` | Show each project's state, progress, queue, last turn, and retained failure |
-| `/stop` | Stop the replied-to project, or default lane, and clear its queue and retained failure |
-| `/stop cake` | Stop the named lane and clear its queue and retained failure |
+| Ordinary text | In a project topic, queue there; in General or shared chat, use the chosen/default project. Consecutive queued tasks run as one cake turn |
+| Document or photo | Save the file privately and queue its caption (or an attachment note) with the same routing |
+| `/project` | Show projects: in topic mode open a project topic; in shared chat switch the default |
+| `/new` | Start a fresh conversation in a project topic after its pending work |
+| `/status`, `/queue` | In a project topic show only that lane; in General or shared chat show all lanes and delivery failures |
+| `/stop` | Stop the project and clear its queue and retained failure |
 | `/stop all` | Confirm, then stop every lane and clear every queue |
 | `/cancel` | Compatibility alias for `/stop` |
 | `/resend` | Resend failed or uncertain Telegram replies; may duplicate a delivered message |
 | `/help` | Show commands |
 
-At startup the bridge registers the main commands in the owner's private-chat menu; `/start` and the other typed commands still work. Routing is deterministic and never asks a model. An explicit project argument wins, then reply metadata, then a leading alias such as `cake: ...`, then the default project. A failed turn does not pause the project: the next message or queued follow-up continues the saved conversation, and the failure notice offers a single **Try again** button that re-enqueues the failed prompt in chat order. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topics, and failure handling.
+At startup the bridge registers `/project`, `/new`, `/status`, `/stop`, and `/help` in the owner's private-chat menu; `/start` and other typed aliases still work. Routing is deterministic and never asks a model. In a project topic, that project always wins: prefixes, replies, and explicit project arguments cannot redirect work out of it, and `/new`, `/status`, and `/stop` are self-scoped and take no project argument. General is the lobby: `/project` opens project topics with lane state, `/status` is a flat all-project overview, ordinary text or attachments open a one-time destination picker, and `/stop all` remains available without changing a default project. Shared chat keeps reply, prefix, and default-project routing. A failed turn does not pause the project: the next message or queued follow-up continues the saved conversation, and the failure notice offers a single **Try again** button that re-enqueues the failed prompt in chat order. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topic repair, and failure handling.
 
 ## Attachments
 
@@ -125,11 +119,11 @@ failed-task, and pending destination choices keep their files.
 | `lanes.coalesce` | `true` | Run a queued burst as one full-context turn |
 | `routing.reply` | `true` | Route a reply to the project of the message it answers |
 | `routing.prefix` | `true` | Let a leading alias route one message |
-| `routing.topics` | `"off"` | Set `"auto"` for private forum topics per project |
+| `routing.topics` | `"off"` | `"auto"` enables private project topics; fresh multi-project setup selects it when Telegram supports topics |
 | `telemetry.footer` | `true` | Append elapsed time, turns, tools, tokens, and model after a turn |
 | `telegram.format` | `"html"` | Render Markdown as Telegram HTML; `"plain"` disables rendering |
 
-Project aliases use letters, digits, `_`, or `-`; they must be unique ignoring case, may not be `all` or start with `-`, and each must resolve to a distinct directory after symlinks. Configuration load and setup reject collisions instead of merging lanes. With several projects, project-addressed replies start with `project · ` so late results stay recognizable. The defaults are in [examples/config.json](examples/config.json).
+Project aliases use letters, digits, `_`, or `-`; they must be unique ignoring case, may not be `all` or start with `-`, and each must resolve to a distinct directory after symlinks. Configuration load and setup reject collisions instead of merging lanes. With several projects in shared chat, project-addressed replies start with `project · `; replies inside a project's own topic omit it. The defaults are in [examples/config.json](examples/config.json).
 
 ## Context compaction
 

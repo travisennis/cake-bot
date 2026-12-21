@@ -77,7 +77,16 @@ func (b *Bridge) assistantFeedback(job state.Job, text string, buttons [][]state
 // routeInput resolves tasks and project controls before either can mutate a lane.
 func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Data, s *scheduler, command, arg, text string, attachments, images []string) {
 	m := u.Message
-	topic := b.topicProject(m.MessageThreadID)
+	if topic := b.topicProject(m.MessageThreadID); topic != "" {
+		// A bound project topic is authoritative: explicit project arguments,
+		// reply metadata, and alias prefixes cannot route work out of it.
+		if command == "/switch" {
+			b.topicDirectory(m, d, s)
+			return
+		}
+		b.applyInput(ctx, m, u.UpdateID, d, s, command, topic, text, attachments, images, false)
+		return
+	}
 	prefixStripped := false
 	var candidates []string
 	ask := func(reason string) {
@@ -88,19 +97,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 	}
 	if arg != "" {
 		candidates = matches(s.names, arg)
-	} else if topic != "" {
-		candidates = []string{topic}
-		if command == "" && b.Config.Routing.Prefix {
-			alias, rest, ok := strings.Cut(text, ":")
-			if ok {
-				if names := matches(s.names, alias); len(names) > 0 {
-					candidates = names
-					text = strings.TrimSpace(rest)
-					prefixStripped = true
-				}
-			}
-		}
-	} else if m.MessageThreadID != 0 || b.hasTopics() && len(s.names) > 1 {
+	} else if m.MessageThreadID != 0 || b.hasTopics() {
 		ask("Choose a project for this message.")
 		return
 	} else if b.Config.Routing.Reply && m.ReplyToMessage != nil && (m.ReplyToMessage.From == nil || m.ReplyToMessage.From.ID != b.Config.OwnerID) {
@@ -120,14 +117,6 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 			}
 		}
 	}
-	if m.MessageThreadID != 0 && (topic == "" || len(candidates) != 1 || candidates[0] != topic) {
-		if topic == "" {
-			ask("This topic has no project binding.")
-			return
-		}
-		b.topicDirectory(m, d, s)
-		return
-	}
 	if len(candidates) == 0 && arg == "" {
 		candidates = []string{d.DefaultLane}
 	}
@@ -136,7 +125,7 @@ func (b *Bridge) routeInput(ctx context.Context, u telegram.Update, d *state.Dat
 		return
 	}
 	target := candidates[0]
-	if command == "/switch" && b.topicBot != "" && d.Topics[target] > 0 {
+	if command == "/switch" && b.hasTopics() {
 		b.topicDirectory(m, d, s)
 		return
 	}
