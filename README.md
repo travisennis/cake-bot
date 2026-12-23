@@ -90,9 +90,10 @@ Detailed setup, paths, diagnostics, and troubleshooting are in [docs/local-setup
 | `/stop all` | Confirm, then stop every lane and clear every queue |
 | `/cancel` | Compatibility alias for `/stop` |
 | `/resend` | Resend failed or uncertain Telegram replies; may duplicate a delivered message |
+| `/mcp reconnect <server>` | Explicitly reconnect one unavailable MCP server in the current project lane |
 | `/help` | Show commands |
 
-At startup the bridge registers `/project`, `/new`, `/status`, `/stop`, and `/help` in the owner's private-chat menu; `/start` and other typed aliases still work. Routing is deterministic and never asks a model. In a project topic, that project always wins: prefixes, replies, and explicit project arguments cannot redirect work out of it, and `/new`, `/status`, and `/stop` are self-scoped and take no project argument. General is the lobby: `/project` opens project topics with lane state, `/status` is a flat all-project overview, ordinary text or attachments open a one-time destination picker, and `/stop all` remains available without changing a default project. Shared chat keeps reply, prefix, and default-project routing. A failed turn does not pause the project: the next message or queued follow-up continues the saved conversation, and the failure notice offers a single **Try again** button that re-enqueues the failed prompt in chat order. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topic repair, and failure handling.
+At startup the bridge registers `/project`, `/new`, `/status`, `/stop`, and `/help` in the owner's private-chat menu; `/start` and other typed aliases still work. `/mcp reconnect <server>` is typed only and is never added to the menu. Routing is deterministic and never asks a model. In a project topic, that project always wins: prefixes, replies, and explicit project arguments cannot redirect work out of it, and `/new`, `/status`, `/stop`, and `/mcp reconnect` are self-scoped. General is the lobby: `/project` opens project topics with lane state, `/status` is a flat all-project overview, ordinary text or attachments open a one-time destination picker, and `/stop all` remains available without changing a default project. Shared chat keeps reply, prefix, and default-project routing. A failed turn does not pause the project: the next message or queued follow-up continues the saved conversation, and the failure notice offers a single **Try again** button that re-enqueues the failed prompt in chat order. See [docs/conversation.md](docs/conversation.md) for routing, pickers, queue coalescing, topic repair, and failure handling.
 
 ## Attachments
 
@@ -161,7 +162,7 @@ Every cake child receives `CAKE_INTERACTION_CHANNEL=telegram`. A project can opt
 | Document | Contents |
 | --- | --- |
 | [First-time setup](docs/local-setup.md) | Bot creation, setup flags, paths, diagnostics, troubleshooting |
-| [Conversations](docs/conversation.md) | Lanes, routing, private topics, queue behavior, failures |
+| [Conversations](docs/conversation.md) | Lanes, routing, private topics, queue behavior, failures, MCP notices |
 | [Compaction](docs/compaction.md) | Cake-native compaction, stream behavior, migration from wrapper settings |
 | [Background service](docs/service.md) | launchd/systemd, sleep, logs, service environment |
 | [Recovery](docs/recovery.md) | State schema, outbox, restart behavior, delivery guarantees |

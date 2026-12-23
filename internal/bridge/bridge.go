@@ -52,6 +52,7 @@ const helpText = "Send a task in a project topic or shared chat. Follow-ups cont
 	"/status — show lane state and delivery failures; in a topic, only that project (/queue)\n" +
 	"/stop — stop the project topic's lane and clear its queue (/cancel); /stop all confirms first\n" +
 	"/resend — resend failed Telegram replies, shown in /status (may duplicate)\n" +
+	"/mcp reconnect <server> — reconnect one unavailable MCP server in the current project lane\n" +
 	"/help — this help\n" +
 	"With topics, use General for the overview and /stop all. With several projects in shared chat, replies start with the project name."
 
@@ -142,6 +143,9 @@ type scheduler struct {
 	stopAll *stopAllConfirmation
 	epoch   string
 	typing  sync.WaitGroup
+	mcp     map[string]*laneMCP
+	mcpDone chan mcpReconnectDone
+	mcpSeq  uint64
 }
 
 // Run owns all state mutations. Network and cake workers communicate through channels.
@@ -176,7 +180,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s := &scheduler{running: make(map[string]*jobRun), names: names, epoch: epoch}
+	s := &scheduler{running: make(map[string]*jobRun), names: names, epoch: epoch, mcp: make(map[string]*laneMCP), mcpDone: make(chan mcpReconnectDone, 4)}
 	if d.PendingDelivery != nil {
 		d.FailedReplies = append(d.FailedReplies, *d.PendingDelivery)
 		d.PendingDelivery = nil
@@ -214,6 +218,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	messages := make(chan messageEvent)
 	tools := make(chan toolEvent)
 	compactions := make(chan compactionEvent)
+	mcpEvents := make(chan mcpEvent)
 	deliveries := make(chan deliveryResult, 1)
 	sending, stopping := false, false
 	defer func() {
@@ -242,7 +247,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			s.interrupt()
 		}
 		if !stopping {
-			if err := b.schedule(workCtx, d, s, sessions, owners, messages, tools, compactions, results); err != nil {
+			if err := b.schedule(workCtx, d, s, sessions, owners, messages, tools, compactions, mcpEvents, results); err != nil {
 				return err
 			}
 		}
@@ -326,12 +331,29 @@ func (b *Bridge) Run(ctx context.Context) error {
 			if ev.info.SessionID != "" {
 				d.Sessions[ev.lane] = ev.info.SessionID
 			}
+			b.prepareMCPOwner(s, d, ev.lane, ev.info)
 			if err := b.Store.Save(); err != nil {
 				ev.ack <- err
 				return err
 			}
 			b.Logger.Printf("cake serve ready for project %s: session=%s resumed=%t protocol=%s/%d features=%s", ev.lane, ev.info.SessionID, ev.info.Resumed, ev.info.Protocol, ev.info.Version, strings.Join(ev.info.Features, ","))
 			ev.ack <- nil
+		case ev := <-mcpEvents:
+			if !stopping {
+				b.handleMCPEvent(s, d, ev.lane, ev.event)
+				if err := b.Store.Save(); err != nil {
+					close(ev.ack)
+					return err
+				}
+			}
+			close(ev.ack)
+		case got := <-s.mcpDone:
+			if !stopping {
+				b.finishMCPReconnect(s, d, got)
+				if err := b.Store.Save(); err != nil {
+					return err
+				}
+			}
 		case ev := <-compactions:
 			run := s.running[ev.lane]
 			if run == nil {
@@ -521,6 +543,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 				d.FailedReplies = append(d.FailedReplies, *r)
 			}
 			d.PendingDelivery = nil
+			b.finishMCPDelivery(s, d, *r, got)
 			d.Prune(time.Now())
 			if err := b.Store.Save(); err != nil {
 				return err
@@ -570,7 +593,7 @@ func (r *jobRun) stopTyping() {
 // schedule processes queued /new barriers and starts ready prompt jobs. The
 // scheduler keeps at most one job per lane and at most the configured global
 // cap, choosing ready lanes round-robin.
-func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, owners chan<- ownerEvent, messages chan<- messageEvent, tools chan<- toolEvent, compactions chan<- compactionEvent, results chan<- jobResult) error {
+func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sessions chan<- sessionRequest, owners chan<- ownerEvent, messages chan<- messageEvent, tools chan<- toolEvent, compactions chan<- compactionEvent, mcpEvents chan<- mcpEvent, results chan<- jobResult) error {
 	for {
 		if err := b.dispatchControl(ctx, d, s); err != nil {
 			return err
@@ -670,12 +693,25 @@ func (b *Bridge) schedule(ctx context.Context, d *state.Data, s *scheduler, sess
 					return jobCtx.Err()
 				}
 			}
+			sendMCP := func(event runner.MCPEvent) {
+				ev := mcpEvent{lane: name, event: event, ack: make(chan struct{})}
+				select {
+				case mcpEvents <- ev:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-ev.ack:
+				case <-ctx.Done():
+				}
+			}
 			result := b.Runner.Run(jobCtx, runner.Request{Lane: name, Dir: dir, SessionID: id, Prompt: job.Prompt, Images: job.Images}, runner.Events{
 				OnReady:      sendOwner,
 				OnSession:    sendSession,
 				OnAssistant:  sendMessage,
 				OnTool:       sendTool,
 				OnCompaction: sendCompaction,
+				OnMCP:        sendMCP,
 			})
 			results <- jobResult{lane: name, result: result}
 		}()
@@ -772,6 +808,7 @@ func (b *Bridge) dispatchControl(ctx context.Context, d *state.Data, s *schedule
 			lane.Pending = lane.Pending[1:]
 			delete(d.Sessions, name)
 			lane.Failed = nil
+			b.clearMCPOwner(s, d, name, true)
 			if manager, ok := b.Runner.(ownerRuntime); ok {
 				if err := manager.Retire(ctx, name); err != nil {
 					b.Logger.Printf("could not retire cake serve owner for project %s: %v", name, err)
@@ -1205,6 +1242,10 @@ func (b *Bridge) handleCallback(ctx context.Context, cq *telegram.CallbackQuery,
 	if b.handleProjectAction(ctx, cq, d, s) {
 		return
 	}
+	if strings.HasPrefix(cq.Data, mcpCallbackPrefix) {
+		b.handleMCPCallback(ctx, cq, d, s)
+		return
+	}
 	if strings.HasPrefix(cq.Data, stopAllCallbackPrefix) {
 		choice, token, ok := stopAllCallback(cq.Data)
 		if !ok {
@@ -1459,6 +1500,8 @@ func (b *Bridge) handle(ctx context.Context, u telegram.Update, d *state.Data, s
 		b.showStatus(m, d, s, topic)
 	case "/resend":
 		b.resendFailedReplies(m, d)
+	case "/mcp":
+		b.handleMCPCommand(ctx, m, d, s, topic, text)
 	default:
 		if strings.HasPrefix(text, "/") {
 			reply("Unknown command. Use /help.")
@@ -1480,6 +1523,7 @@ func (b *Bridge) applyInput(ctx context.Context, m *telegram.Message, updateID i
 		b.updateDirectory(d)
 	case "/new":
 		if lane.Active == nil && len(lane.Pending) == 0 {
+			b.clearMCPOwner(s, d, target, true)
 			if manager, ok := b.Runner.(ownerRuntime); ok {
 				if err := manager.Retire(ctx, target); err != nil {
 					b.Logger.Printf("could not retire cake serve owner for project %s: %v", target, err)

@@ -209,12 +209,18 @@ type runCall struct {
 	canceled        chan struct{}
 	cleaned         chan struct{}
 }
+type reconnectCall struct {
+	ctx                 context.Context
+	lane, server, owner string
+	finish              chan error
+}
 type fakeRunner struct {
-	calls        chan *runCall
-	cleanupGate  <-chan struct{}
-	retireCalls  chan string
-	shutdownDone chan struct{}
-	shutdownOnce sync.Once
+	calls          chan *runCall
+	reconnectCalls chan *reconnectCall
+	cleanupGate    <-chan struct{}
+	retireCalls    chan string
+	shutdownDone   chan struct{}
+	shutdownOnce   sync.Once
 }
 
 func (f *fakeRunner) Run(ctx context.Context, req runner.Request, events runner.Events) runner.Result {
@@ -240,6 +246,24 @@ func (f *fakeRunner) Retire(ctx context.Context, lane string) error {
 	select {
 	case f.retireCalls <- lane:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *fakeRunner) ReconnectMCP(ctx context.Context, lane, server, owner string) error {
+	if f.reconnectCalls == nil {
+		return runner.ErrNoOwner
+	}
+	call := &reconnectCall{ctx: ctx, lane: lane, server: server, owner: owner, finish: make(chan error, 1)}
+	select {
+	case f.reconnectCalls <- call:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-call.finish:
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

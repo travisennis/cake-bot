@@ -20,6 +20,7 @@ type Request struct {
 
 // Owner describes the ready identity of a cake serve process.
 type Owner struct {
+	ID        string
 	SessionID string
 	Protocol  string
 	Version   int
@@ -72,13 +73,15 @@ type CompactionSummary struct {
 }
 
 // Events are the synchronous callbacks a runner invokes while consuming a
-// cake stream. Returning an error stops the current task.
+// cake stream. Returning an error stops the current task. OnMCP may also run
+// while a serve owner is idle after a task has settled.
 type Events struct {
 	OnReady      func(Owner) error
 	OnSession    func(string) error
 	OnAssistant  func(string) error
 	OnTool       func(string) error
 	OnCompaction func(CompactionProgress) error
+	OnMCP        func(MCPEvent)
 }
 
 type summaryUsageRecord struct {
@@ -115,6 +118,9 @@ type wireFrame struct {
 	Message           string          `json:"message"`
 	Fatal             bool            `json:"fatal"`
 	RequestType       string          `json:"request_type"`
+	Server            string          `json:"server"`
+	State             string          `json:"state"`
+	Hint              string          `json:"hint"`
 	Reason            string          `json:"reason"`
 	Subtype           string          `json:"subtype"`
 	IsError           bool            `json:"is_error"`

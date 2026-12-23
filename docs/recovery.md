@@ -47,11 +47,15 @@ when cake reports it. State records every project lane and its pending jobs.
 Resident serve owners are in memory only: graceful shutdown retires them after
 active task results settle, and a restart always starts fresh owners from the
 saved session IDs. A serve owner treats stdin EOF as shutdown, so an owner whose
-bridge pipe closes stops instead of continuing work. After a restart, an
-interrupted active task is reported once, retained as a failed task with an
-explicit **Try again** button, and **never automatically rerun**; the lane stays
-usable and pending follow-ups run automatically. Already completed file changes
-remain. A hard kill of the bridge can
+bridge pipe closes stops instead of continuing work. MCP server status,
+reconnect progress, notices, and their message IDs are also memory-only and are
+not added to schema 4; only ordinary outbox replies are persisted, with the
+notice correlation key omitted from the state file. A restart drops notices and
+any pending reconnect, so stale buttons from the previous run are rejected.
+After a restart, an interrupted active task is reported once, retained as a
+failed task with an explicit **Try again** button, and **never automatically
+rerun**; the lane stays usable and pending follow-ups run automatically.
+Already completed file changes remain. A hard kill of the bridge can
 leave a cake process briefly alive; inspect local processes/work before
 restarting work in that case. Graceful shutdown waits for process cleanup.
 
@@ -85,6 +89,22 @@ an image before `prompt_accepted`, the bridge keeps the file-reference prompt
 and posts a short visible fallback notice; an `invalid_image` rejection is
 retried once without inline images, while a failure after acceptance is never
 replayed.
+
+MCP status frames (`mcp_server_status`) and explicit reconnect frames
+(`mcp_reconnect_result` and nonfatal `mcp_reconnect` `serve_error` rejections)
+are decoded control frames like any other: unknown frame types and fields are
+ignored, and `mcp_reconnect` is sent only after an explicit button or command
+to a current owner that advertises the feature. The runner pins the lane's owner
+against idle expiry and resident eviction while a reconnect is in flight and
+fails the waiting request if the owner exits or is replaced. A reconnect is
+never queued, automatically retried, or replayed after a failed result. Notice
+sends and edits use the durable outbox: if an initial notice or edit is lost or
+ambiguous, the reply stays in failed replies for the existing `/status` and
+`/resend` flow, which may duplicate a message on retry. Owner retirement,
+replacement, `/new`, and bridge shutdown clear active notices with an edit and
+ignore late events from the old owner ID. Service logs include only the safe
+server name, state, reason code, and rejection code — never hints, server
+message text, raw stderr, or credentials.
 
 The adapter forwards every non-empty assistant `message` record from stream-json
 and does not forward reasoning or tool logs. Function-call records contribute

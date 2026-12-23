@@ -89,6 +89,48 @@ remain. `/resend` resends only failed or uncertain Telegram replies, not cake
 work; `/status` shows the count and a **Resend failed replies** button when
 needed. Cancellation does not undo completed changes.
 
+## MCP server failures
+
+A `cake serve` owner that publishes `mcp_server_status` reports one status per
+visible enabled MCP server; `ready` and `deferred` stay quiet. An `unavailable`
+status for a lane posts one plain notice in the affected topic or shared-chat
+lane destination with the server name, safe reason code, and optional
+configured hint. Server stderr, server-supplied text, and credentials are never
+shown or logged. Duplicate identical failures coalesce; a changed reason or hint
+edits the existing notice instead of sending another. A failed reconnect keeps
+the notice visible with a failed wording and the **Reconnect** button; a
+successful reconnect (`ready` or `deferred`) removes the buttons and edits the
+notice to say the warning cleared.
+
+Reconnect is always explicit: tap **Reconnect** or send `/mcp reconnect <server>`
+in the affected project lane. The bridge sends `mcp_reconnect` only to the
+current ready owner when it advertises the `mcp_reconnect` feature, and allows
+only one reconnect request per lane at a time. It never requests automatically,
+executes a hint, handles OAuth or login codes, opens a browser, rewrites
+configuration or trust, pauses a turn, retries a failed server, or replays work.
+An owner that accepts the request keeps the turn responsive; reconnect results
+and status changes may arrive while a task is running or while the owner is
+idle. A rejection (`unknown_mcp_server`, `mcp_server_not_failed`, or
+`mcp_reconnect_busy`) stays visible on the notice with the button restored for
+another explicit attempt.
+
+Without reconnect support — an older `cake serve` owner that omits the feature,
+a one-shot fallback, or no live owner — the notice explains how to repair the
+server externally and start a fresh owner with `/new` or by restarting cake-bot;
+no reconnect frame is sent. An owner replacement, retirement, `/new`, or bridge
+restart clears active notices with an owner-ended message. Buttons are bound to
+the bridge run, owner, lane, server, and destination topic, so tapping an old
+button after recovery, replacement, topic rebind, or restart is rejected without
+contacting a stale owner or server.
+
+Command routing matches the rest of the bot. In a project topic,
+`/mcp reconnect <server>` targets that project; in topic-mode General it explains
+that the command must be sent in the project topic. In shared chat it uses a
+reply-routed project or the default project; an unresolvable reply is rejected
+with instructions. Usage errors and invalid server names are rejected before any
+request is sent. Existing command menu entries are unchanged; `/mcp` is typed
+only. See [recovery.md](recovery.md) for persistence and delivery guarantees.
+
 ## Routing
 
 Routing is deterministic and never asks a model. Shared chat is single-project

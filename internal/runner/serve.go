@@ -46,12 +46,14 @@ type Runtime struct {
 	closed           bool
 	serveUnsupported bool
 	slotChanged      chan struct{}
+	ownerSeq         atomic.Uint64
 }
 
 type laneRuntime struct {
 	op        sync.Mutex
 	owner     *serveOwner
 	busy      bool
+	mcpActive int
 	lastUsed  time.Time
 	idleTimer *time.Timer
 	idleGen   uint64
@@ -265,7 +267,7 @@ func (rt *Runtime) expireIdle(ls *laneRuntime, gen uint64, timeout time.Duration
 		return
 	}
 	rt.mu.Lock()
-	if rt.closed || ls.owner == nil || ls.busy || ls.idleGen != gen || time.Since(ls.lastUsed) < timeout {
+	if rt.closed || ls.owner == nil || ls.busy || ls.mcpActive > 0 || ls.idleGen != gen || time.Since(ls.lastUsed) < timeout {
 		rt.mu.Unlock()
 		ls.op.Unlock()
 		rt.notifySlotChanged()
@@ -301,7 +303,7 @@ func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error 
 		}
 		var candidates []candidate
 		for _, ls := range rt.lanes {
-			if ls == current || ls.owner == nil || ls.busy {
+			if ls == current || ls.owner == nil || ls.busy || ls.mcpActive > 0 {
 				continue
 			}
 			candidates = append(candidates, candidate{lane: ls, owner: ls.owner, lastUsed: ls.lastUsed})
@@ -318,7 +320,7 @@ func (rt *Runtime) reserveSlot(ctx context.Context, current *laneRuntime) error 
 			}
 			rt.mu.Lock()
 			owner := c.lane.owner
-			ok := owner != nil && owner == c.owner && !c.lane.busy
+			ok := owner != nil && owner == c.owner && !c.lane.busy && c.lane.mcpActive == 0
 			if ok {
 				c.lane.owner = nil
 				c.lane.idleGen++
@@ -450,6 +452,7 @@ func (rt *Runtime) startOwner(ctx context.Context, req Request, events Events) (
 		}
 		return nil, Result{SessionID: req.SessionID, ExitCode: -1, Err: err}, true, false
 	}
+	owner.id = fmt.Sprintf("owner-%d", rt.ownerSeq.Add(1))
 	ready, handshakeSeen, err := owner.waitReady(ctx, req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -479,8 +482,12 @@ func (rt *Runtime) startOwner(ctx context.Context, req Request, events Events) (
 		fallback := !handshakeSeen && !result.ContextMismatch() && (unsupported || exited)
 		return nil, result, fallback, unsupported
 	}
+	ready.ID = owner.id
 	owner.ready = ready
 	owner.healthy.Store(true)
+	if events.OnMCP != nil {
+		owner.setMCPHandler(events.OnMCP)
+	}
 	if events.OnReady != nil {
 		if err := events.OnReady(ready); err != nil {
 			owner.close(true)
@@ -491,6 +498,7 @@ func (rt *Runtime) startOwner(ctx context.Context, req Request, events Events) (
 			return nil, Result{SessionID: req.SessionID, ExitCode: -1, Err: err}, false, false
 		}
 	}
+	owner.startPump()
 	return owner, Result{}, false, false
 }
 
@@ -530,11 +538,16 @@ type serveOwner struct {
 	stdout     *os.File
 	stderrFile *os.File
 	dir        string
+	id         string
 
-	frames     chan *wireFrame
-	readerDone chan struct{}
-	stopReader chan struct{}
-	readErr    error
+	frames      chan *wireFrame
+	taskFrames  chan *wireFrame
+	pumpStop    chan struct{}
+	pumpDone    chan struct{}
+	pumpStarted atomic.Bool
+	readerDone  chan struct{}
+	stopReader  chan struct{}
+	readErr     error
 
 	stderr     boundedBuffer
 	stderrDone chan struct{}
@@ -545,9 +558,14 @@ type serveOwner struct {
 
 	writeMu sync.Mutex
 	discard atomic.Bool
+	dropAll atomic.Bool
 	healthy atomic.Bool
 	closed  atomic.Bool
 	seq     uint64
+
+	mcpMu      sync.Mutex
+	mcpHandler func(MCPEvent)
+	mcpWaiter  *mcpWaiter
 
 	ready Owner
 }
@@ -604,6 +622,9 @@ func startServeOwner(binary string, env, addDirs []string, dir, sessionID string
 		stderrFile: stderrR,
 		dir:        dir,
 		frames:     make(chan *wireFrame, serveFrameBuffer),
+		taskFrames: make(chan *wireFrame, serveFrameBuffer),
+		pumpStop:   make(chan struct{}),
+		pumpDone:   make(chan struct{}),
 		readerDone: make(chan struct{}),
 		stopReader: make(chan struct{}),
 		stderrDone: make(chan struct{}),
@@ -626,7 +647,7 @@ func (o *serveOwner) readStdout() {
 			return
 		default:
 		}
-		if o.discard.Load() {
+		if o.dropAll.Load() {
 			continue
 		}
 		var frame wireFrame
@@ -818,6 +839,9 @@ func (o *serveOwner) nextPromptID() string {
 }
 
 func (o *serveOwner) runTask(ctx context.Context, req Request, events Events) Result {
+	if events.OnMCP != nil {
+		o.setMCPHandler(events.OnMCP)
+	}
 	images := make([]string, 0, len(req.Images))
 	for _, path := range req.Images {
 		if path != "" {
@@ -837,6 +861,7 @@ func (o *serveOwner) runTask(ctx context.Context, req Request, events Events) Re
 	}
 	promptID := o.nextPromptID()
 	o.discard.Store(false)
+	defer o.discard.Store(true)
 	writePrompt := func(images []string) error {
 		frame := map[string]any{"type": "prompt", "id": promptID, "content": req.Prompt}
 		if len(images) > 0 {
@@ -893,7 +918,7 @@ func (o *serveOwner) runTask(ctx context.Context, req Request, events Events) Re
 			cancelC = cancelTimer.C
 		}
 		select {
-		case frame, ok := <-o.frames:
+		case frame, ok := <-o.taskFrames:
 			if !ok {
 				o.healthy.Store(false)
 				_ = state.finish(time.Now())
@@ -1110,8 +1135,16 @@ func (o *serveOwner) close(graceful bool) error {
 	if !o.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	o.dropAll.Store(true)
 	o.discard.Store(true)
-	o.drainFrames()
+	o.failMCPWaiter(ErrOwnerRetired)
+	if o.pumpStarted.Load() {
+		close(o.pumpStop)
+		go func() {
+			<-o.pumpDone
+			o.emitMCP(MCPEvent{Kind: MCPOwnerRetired})
+		}()
+	}
 	healthy := o.healthy.Swap(false)
 	if !o.exited() {
 		if graceful && healthy {
@@ -1135,20 +1168,6 @@ func (o *serveOwner) close(graceful bool) error {
 	close(o.stopReader)
 	o.cleanupReaders()
 	return nil
-}
-
-func (o *serveOwner) drainFrames() {
-	for {
-		select {
-		case _, ok := <-o.frames:
-			if !ok {
-				return
-			}
-			continue
-		default:
-			return
-		}
-	}
 }
 
 func (o *serveOwner) cleanupReaders() {

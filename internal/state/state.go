@@ -105,6 +105,7 @@ type Reply struct {
 	ReplyToMessageID int64      `json:"reply_to_message_id,omitempty"`
 	Project          string     `json:"project,omitempty"`
 	Buttons          [][]Button `json:"buttons,omitempty"`
+	NoticeKey        string     `json:"-"`
 }
 
 // ReplyEntry records a bot message that routes a reply back to a project.
