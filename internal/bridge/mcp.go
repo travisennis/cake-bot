@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/travisennis/cake-bot/internal/runner"
 	"github.com/travisennis/cake-bot/internal/state"
@@ -19,6 +21,7 @@ const (
 	mcpReconnectFeature = "mcp_reconnect"
 	mcpCallbackPrefix   = "mcp:"
 	mcpNoticeRunes      = 900
+	mcpShutdownTimeout  = 10 * time.Second
 )
 
 type mcpReconnectRuntime interface {
@@ -66,6 +69,11 @@ type mcpReconnectDone struct {
 	err    error
 }
 
+type mcpNoticeCarry struct {
+	failed   bool
+	rejected string
+}
+
 func (s *scheduler) mcpLane(lane string) *laneMCP {
 	if s.mcp == nil {
 		s.mcp = make(map[string]*laneMCP)
@@ -111,6 +119,10 @@ func mcpOwnerEndedText(server string) string {
 	return fmt.Sprintf("MCP server %q warning cleared because the session owner ended.", mcpText(server, 48))
 }
 
+func mcpTopicMovedText(server string) string {
+	return fmt.Sprintf("MCP server %q warning cleared because the project topic changed.", mcpText(server, 48))
+}
+
 func mcpRejectionText(code string) string {
 	code = mcpText(code, 64)
 	if code == "" {
@@ -141,8 +153,8 @@ func mcpReconnectErrorText(err error) string {
 	}
 }
 
-func mcpReconnectKey(s *scheduler, ownerID, lane, server string, threadID int64) string {
-	payload := s.epoch + "|" + ownerID + "|" + lane + "|" + server + "|" + strconv.FormatInt(threadID, 10)
+func mcpReconnectKey(s *scheduler, ownerID, lane string, notice *mcpNotice) string {
+	payload := s.epoch + "|" + ownerID + "|" + lane + "|" + notice.server + "|" + strconv.FormatInt(notice.threadID, 10) + "|" + notice.track
 	return mcpCallbackPrefix + fmt.Sprintf("%x", digest(payload))
 }
 
@@ -170,6 +182,115 @@ func (b *Bridge) mcpNoticeThread(d *state.Data, lane string) (int64, bool) {
 		return thread, true
 	}
 	return 0, true
+}
+
+func (b *Bridge) detachMCPNotices(s *scheduler, d *state.Data, lane string, threadID int64) map[string]mcpNoticeCarry {
+	lm := s.mcp[lane]
+	if lm == nil {
+		return nil
+	}
+	var carry map[string]mcpNoticeCarry
+	for track, notice := range lm.notices {
+		if notice.threadID == threadID {
+			continue
+		}
+		if !notice.resolved {
+			if carry == nil {
+				carry = make(map[string]mcpNoticeCarry)
+			}
+			carry[notice.server] = mcpNoticeCarry{failed: notice.failed, rejected: notice.rejected}
+		}
+		b.removeMCPOutbox(d, track)
+		b.removeMCPFailedReplies(d, track)
+		notice.resolved = true
+		notice.resolveText = mcpTopicMovedText(notice.server)
+		b.updateMCPNotice(s, d, lane, notice)
+		delete(lm.notices, track)
+	}
+	return carry
+}
+
+func (b *Bridge) attachMCPNotices(s *scheduler, d *state.Data, lane string, carry map[string]mcpNoticeCarry) {
+	lm := s.mcp[lane]
+	if lm == nil || len(lm.servers) == 0 {
+		return
+	}
+	thread, ok := b.mcpNoticeThread(d, lane)
+	if !ok {
+		return
+	}
+	servers := make([]string, 0, len(lm.servers))
+	for server := range lm.servers {
+		servers = append(servers, server)
+	}
+	sort.Strings(servers)
+	for _, server := range servers {
+		if lm.activeNotice(server) != nil {
+			continue
+		}
+		notice := &mcpNotice{
+			server:   server,
+			track:    b.nextMCPTrack(s, lane, server),
+			threadID: thread,
+		}
+		if old, ok := carry[server]; ok {
+			notice.failed = old.failed
+			notice.rejected = old.rejected
+		}
+		lm.notices[notice.track] = notice
+		b.updateMCPNotice(s, d, lane, notice)
+	}
+}
+
+func (b *Bridge) closeMCPNoticesOnShutdown(s *scheduler, d *state.Data) {
+	ctx, cancel := context.WithTimeout(context.Background(), mcpShutdownTimeout)
+	defer cancel()
+	changed := false
+	for _, lane := range s.names {
+		lm := s.mcp[lane]
+		if lm == nil {
+			continue
+		}
+		var notices []*mcpNotice
+		for track, notice := range lm.notices {
+			if notice.resolved {
+				delete(lm.notices, track)
+				continue
+			}
+			b.removeMCPOutbox(d, track)
+			b.removeMCPFailedReplies(d, track)
+			notices = append(notices, notice)
+		}
+		if len(notices) > 0 {
+			changed = true
+		}
+		lm.ownerID = ""
+		lm.ownerSet = false
+		lm.reconnect = false
+		lm.servers = make(map[string]mcpServerStatus)
+		lm.pending = ""
+		for _, notice := range notices {
+			delete(lm.notices, notice.track)
+			if notice.messageID <= 0 {
+				continue
+			}
+			notice.resolved = true
+			notice.resolveText = mcpOwnerEndedText(notice.server)
+			text, buttons := b.mcpNoticeContent(s, lane, lm, notice)
+			reply := b.buildMCPNoticeReply(lane, notice, text, buttons, notice.messageID)
+			reply.NoticeKey = ""
+			if _, err := b.sendReply(ctx, reply); err != nil {
+				b.Logger.Printf("could not clear MCP notice for project %s during shutdown: %v", lane, err)
+				d.FailedReplies = append(d.FailedReplies, reply)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := b.Store.Save(); err != nil {
+			b.Logger.Printf("could not save state after clearing MCP notices: %v", err)
+		}
+	}
 }
 
 func (b *Bridge) buildMCPNoticeReply(lane string, notice *mcpNotice, text string, buttons [][]state.Button, editID int64) state.Reply {
@@ -222,7 +343,7 @@ func (b *Bridge) mcpNoticeContent(s *scheduler, lane string, lm *laneMCP, notice
 	currentThread := !b.hasTopics() || notice.threadID == b.targetThread(lane)
 	if lm.reconnect && validName && currentThread && lm.ownerSet {
 		fmt.Fprintf(&out, "\nTap Reconnect below or send /mcp reconnect %s.", notice.server)
-		key := mcpReconnectKey(s, lm.ownerID, lane, notice.server, notice.threadID)
+		key := mcpReconnectKey(s, lm.ownerID, lane, notice)
 		buttons := [][]state.Button{{{Text: "Reconnect " + name, CallbackData: key}}}
 		return truncateRunes(out.String(), mcpNoticeRunes), buttons
 	}
@@ -613,7 +734,7 @@ func (b *Bridge) handleMCPCallback(ctx context.Context, cq *telegram.CallbackQue
 			if notice.resolved || notice.threadID != currentThread {
 				continue
 			}
-			if cq.Data != mcpReconnectKey(s, lm.ownerID, lane, notice.server, notice.threadID) {
+			if cq.Data != mcpReconnectKey(s, lm.ownerID, lane, notice) {
 				continue
 			}
 			message, _ := b.startMCPReconnect(ctx, s, d, lane, notice.server, lm.ownerID, notice.threadID)

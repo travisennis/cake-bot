@@ -101,8 +101,9 @@ never queued, automatically retried, or replayed after a failed result. Notice
 sends and edits use the durable outbox: if an initial notice or edit is lost or
 ambiguous, the reply stays in failed replies for the existing `/status` and
 `/resend` flow, which may duplicate a message on retry. Owner retirement,
-replacement, `/new`, and bridge shutdown clear active notices with an edit and
-ignore late events from the old owner ID. Service logs include only the safe
+replacement, `/new`, `/bind`, and bridge shutdown clear active notices with an
+edit (a topic rebind posts the current warning in the new topic) and ignore
+late events from the old owner ID. Service logs include only the safe
 server name, state, reason code, and rejection code — never hints, server
 message text, raw stderr, or credentials.
 

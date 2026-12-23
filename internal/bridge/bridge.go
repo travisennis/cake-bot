@@ -220,7 +220,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	compactions := make(chan compactionEvent)
 	mcpEvents := make(chan mcpEvent)
 	deliveries := make(chan deliveryResult, 1)
-	sending, stopping := false, false
+	sending, stopping, mcpClosed := false, false, false
 	defer func() {
 		stop()
 		for _, run := range s.running {
@@ -265,7 +265,11 @@ func (b *Bridge) Run(ctx context.Context) error {
 				deliveries <- deliveryResult{messages: messages, err: err}
 			}()
 		}
-		if stopping && len(s.running) == 0 {
+		if stopping && len(s.running) == 0 && !sending {
+			if !mcpClosed {
+				mcpClosed = true
+				b.closeMCPNoticesOnShutdown(s, d)
+			}
 			return nil
 		}
 		select {

@@ -118,10 +118,12 @@ Without reconnect support — an older `cake serve` owner that omits the feature
 a one-shot fallback, or no live owner — the notice explains how to repair the
 server externally and start a fresh owner with `/new` or by restarting cake-bot;
 no reconnect frame is sent. An owner replacement, retirement, `/new`, or bridge
-restart clears active notices with an owner-ended message. Buttons are bound to
-the bridge run, owner, lane, server, and destination topic, so tapping an old
-button after recovery, replacement, topic rebind, or restart is rejected without
-contacting a stale owner or server.
+shutdown clears active notices with an owner-ended message; `/bind` clears an
+active notice in the old topic and posts the current warning in the new one.
+Buttons are bound to the bridge run, owner, lane, server, failure, and
+destination topic, so tapping an old button after recovery, a later failure,
+replacement, topic rebind, or restart is rejected without contacting a stale
+owner or server.
 
 Command routing matches the rest of the bot. In a project topic,
 `/mcp reconnect <server>` targets that project; in topic-mode General it explains

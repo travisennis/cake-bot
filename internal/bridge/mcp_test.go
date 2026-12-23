@@ -257,6 +257,123 @@ func TestMCPOlderOwnerExplainsExternalRepair(t *testing.T) {
 	}
 }
 
+func TestMCPRecoveryThenNewFailureRejectsOldButton(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, nil, "", nil, topicMode)
+	h.r.reconnectCalls = make(chan *reconnectCall, 10)
+	call := startMCPCall(t, h, inTopic(1, 101, "work"), "cake", "owner-1", "mcp_reconnect")
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "initialize_timeout", "Run xurl auth login"))
+	first := h.delivered(t, `MCP server "xapi" is unavailable`)
+	oldButton := buttonData(t, first, "Reconnect xapi")
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "ready", "", ""))
+	waitMCPEdit(t, h, "available again")
+
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "initialize_timeout", "Run xurl auth login"))
+	second := h.delivered(t, `MCP server "xapi" is unavailable`)
+	newButton := buttonData(t, second, "Reconnect xapi")
+	if newButton == oldButton {
+		t.Fatalf("new failure reused the old reconnect button: %q", newButton)
+	}
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(10, first.ID, oldButton)}
+	stale := receive(t, h.tg.answered)
+	if !strings.Contains(stale.Text, "no longer available") {
+		t.Fatalf("old button answer = %+v", stale)
+	}
+	assertNoMCPReconnectCall(t, h, 100*time.Millisecond)
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(11, second.ID, newButton)}
+	reconnect := receive(t, h.r.reconnectCalls)
+	if reconnect.lane != "cake" || reconnect.server != "xapi" || reconnect.owner != "owner-1" {
+		t.Fatalf("new failure reconnect call = %+v", reconnect)
+	}
+	waitMCPEdit(t, h, "Reconnecting…")
+	reconnect.finish <- nil
+
+	call.finish <- runner.Result{SessionID: "session-owner-1", Text: "work done"}
+	h.delivered(t, "work done")
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestMCPTopicRebindMovesNoticeAndInvalidatesOldButton(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, nil, "", nil, topicMode)
+	h.r.reconnectCalls = make(chan *reconnectCall, 10)
+	call := startMCPCall(t, h, inTopic(1, 101, "work"), "cake", "owner-1", "mcp_reconnect")
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "initialize_timeout", "Run xurl auth login"))
+	oldNotice := h.delivered(t, `MCP server "xapi" is unavailable`)
+	if oldNotice.ThreadID != 101 {
+		t.Fatalf("old notice thread = %d, want 101", oldNotice.ThreadID)
+	}
+	oldButton := buttonData(t, oldNotice, "Reconnect xapi")
+	call.finish <- runner.Result{SessionID: "session-owner-1", Text: "work done"}
+	h.delivered(t, "work done")
+
+	h.tg.updates <- []telegram.Update{inTopic(2, 103, "/bind cake")}
+	bound := h.delivered(t, "Bound this topic to cake.")
+	if bound.ThreadID != 103 {
+		t.Fatalf("bind reply = %+v", bound)
+	}
+	cleared := waitMCPEdit(t, h, "project topic changed")
+	if cleared.ID != oldNotice.ID || len(cleared.Buttons) != 0 {
+		t.Fatalf("old topic clearing edit = %+v", cleared)
+	}
+	moved := h.delivered(t, `MCP server "xapi" is unavailable`)
+	if moved.ThreadID != 103 || moved.ID == oldNotice.ID {
+		t.Fatalf("moved notice = %+v", moved)
+	}
+	newButton := buttonData(t, moved, "Reconnect xapi")
+	if newButton == oldButton {
+		t.Fatalf("topic rebind reused the old reconnect button: %q", newButton)
+	}
+
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "connection_lost", ""))
+	changed := waitMCPEdit(t, h, "connection_lost")
+	if changed.ID != moved.ID {
+		t.Fatalf("failure update edited message %d, want moved notice %d", changed.ID, moved.ID)
+	}
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(10, oldNotice.ID, oldButton)}
+	stale := receive(t, h.tg.answered)
+	if !strings.Contains(stale.Text, "no longer available") {
+		t.Fatalf("old topic button answer = %+v", stale)
+	}
+	assertNoMCPReconnectCall(t, h, 100*time.Millisecond)
+
+	h.tg.updates <- []telegram.Update{callbackUpdate(11, moved.ID, newButton)}
+	reconnect := receive(t, h.r.reconnectCalls)
+	if reconnect.lane != "cake" || reconnect.server != "xapi" || reconnect.owner != "owner-1" {
+		t.Fatalf("rebound topic reconnect call = %+v", reconnect)
+	}
+	waitMCPEdit(t, h, "Reconnecting…")
+	reconnect.finish <- nil
+
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
+func TestMCPShutdownClearsActiveNotices(t *testing.T) {
+	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, nil, "", nil, topicMode)
+	call := startMCPCall(t, h, inTopic(1, 101, "work"), "cake", "owner-1", "mcp_reconnect")
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "initialize_timeout", "Run xurl auth login"))
+	notice := h.delivered(t, `MCP server "xapi" is unavailable`)
+	call.events.OnMCP(mcpStatusEvent("owner-1", "xapi", "unavailable", "connection_lost", ""))
+	waitMCPEdit(t, h, "connection_lost")
+
+	h.cancel()
+	waitClosed(t, h.done)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	cleared := waitMCPEdit(t, h, "warning cleared because the session owner ended")
+	if cleared.ID != notice.ID || len(cleared.Buttons) != 0 {
+		t.Fatalf("shutdown clearing edit = %+v", cleared)
+	}
+}
+
 func TestMCPOwnerReplacementRejectsStaleButtons(t *testing.T) {
 	h := newHarnessProjects(t, []string{"cake", "cake-repl"}, nil, "", nil, topicMode)
 	h.r.reconnectCalls = make(chan *reconnectCall, 10)

@@ -276,6 +276,7 @@ func (b *Bridge) bindTopic(m *telegram.Message, d *state.Data, s *scheduler, fie
 		b.respond(m, "A reply is being delivered. Try /bind again when it finishes.", "", nil)
 		return
 	}
+	carry := b.detachMCPNotices(s, d, name, m.MessageThreadID)
 	if old > 0 && old != m.MessageThreadID {
 		lane := d.Lanes[name]
 		for i := range lane.Pending {
@@ -292,7 +293,7 @@ func (b *Bridge) bindTopic(m *telegram.Message, d *state.Data, s *scheduler, fie
 		for _, replies := range [][]state.Reply{d.Outbox, d.FailedReplies} {
 			for i := range replies {
 				r := &replies[i]
-				if r.Project == name && r.ThreadID == old {
+				if r.Project == name && r.ThreadID == old && r.NoticeKey == "" {
 					// The old source message is gone. Deliver the saved text receipt.
 					r.ReceiptID = 0
 					r.ThreadID = m.MessageThreadID
@@ -305,6 +306,7 @@ func (b *Bridge) bindTopic(m *telegram.Message, d *state.Data, s *scheduler, fie
 	}
 	d.Topics[name] = m.MessageThreadID
 	b.respond(m, "Bound this topic to "+name+". Use /resend for failed replies.", name, nil)
+	b.attachMCPNotices(s, d, name, carry)
 }
 
 func (b *Bridge) updateDirectory(d *state.Data) {
