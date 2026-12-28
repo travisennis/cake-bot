@@ -70,6 +70,7 @@ type Bridge struct {
 	Telegram Telegram
 	Runner   Runner
 	EnvPath  string
+	Version  string
 	Logger   *log.Logger
 	topicBot string
 
@@ -1736,7 +1737,14 @@ func (b *Bridge) topicOverview(d *state.Data, s *scheduler) string {
 			text += "\n" + why
 		}
 	}
-	return text
+	return text + b.versionLine()
+}
+
+func (b *Bridge) versionLine() string {
+	if strings.TrimSpace(b.Version) == "" {
+		return ""
+	}
+	return "\ncake-bot: " + b.Version
 }
 
 func statusLaneLine(name string, lane *state.Lane, run *jobRun) string {

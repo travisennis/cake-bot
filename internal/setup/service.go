@@ -102,7 +102,12 @@ func (s Service) installSystemd(binary, configPath, tokenPath string) error {
 	if out, err := s.Commands.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		return commandFailure("reload systemd", out, err)
 	}
-	if out, err := s.Commands.Run("systemctl", "--user", "enable", "--now", "cake-bot.service"); err != nil {
+	if out, err := s.Commands.Run("systemctl", "--user", "enable", "cake-bot.service"); err != nil {
+		return commandFailure("enable systemd service", out, err)
+	}
+	// restart starts an inactive unit and replaces a running bridge after an
+	// upgrade so systemd executes the newly installed binary.
+	if out, err := s.Commands.Run("systemctl", "--user", "restart", "cake-bot.service"); err != nil {
 		return commandFailure("start systemd service", out, err)
 	}
 	if _, err := s.Status(); err != nil {

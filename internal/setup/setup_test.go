@@ -475,7 +475,9 @@ func TestServiceSystemdInstall(t *testing.T) {
 			t.Fatalf("unit missing %q:\n%s", want, content)
 		}
 	}
-	if !commands.saw("systemctl --user daemon-reload") || !commands.saw("systemctl --user enable --now cake-bot.service") {
+	if !commands.saw("systemctl --user daemon-reload") ||
+		!commands.saw("systemctl --user enable cake-bot.service") ||
+		!commands.saw("systemctl --user restart cake-bot.service") {
 		t.Fatalf("commands = %v", commands.calls)
 	}
 }

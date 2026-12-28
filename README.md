@@ -147,6 +147,8 @@ cake-bot logs
 cake-bot logs -f
 ```
 
+To upgrade a running install, replace the binary (`brew upgrade travisennis/tap/cake-bot`, rerun the install script, or `git pull && just install`), then run `cake-bot service install` to rewrite the service file and restart the bridge on the new build. Configuration, token, env, and state are kept; do not rerun `setup`. See [docs/service.md](docs/service.md#upgrade).
+
 On macOS the service runs through `caffeinate -s`, which prevents idle system sleep on AC power; on battery or with the lid closed the Mac can still sleep. Provider keys go in the private `env` file, not a shell profile. See [docs/service.md](docs/service.md).
 
 ## Recovery and delivery

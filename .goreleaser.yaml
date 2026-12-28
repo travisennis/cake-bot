@@ -63,3 +63,8 @@ release:
     the configuration and install the background service. An existing
     `cake-telegram` install is migrated by `cake-bot setup` or
     `cake-bot migrate`.
+
+    **Upgrade:** replace the binary (`brew upgrade travisennis/tap/cake-bot`
+    or rerun the install script), then run `cake-bot service install` to restart
+    the background service with the new build. Configuration, token, env, and
+    state are kept.

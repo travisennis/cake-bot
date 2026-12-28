@@ -11,7 +11,8 @@ Each project has a lane with its own saved conversation. One turn runs per lane;
 over the cap gets a queue-full reply and is not queued. `/status` shows the
 current project topic's lane, the flat overview in General, or the current
 project first in shared chat, with a short next-prompt preview; `/queue` is an
-alias. While a turn is active, Telegram shows a typing
+alias. Every status reply ends with the running bridge version. While a turn
+is active, Telegram shows a typing
 action refreshed every few seconds, and `/status` adds `working` with the
 elapsed time, the last observed tool name, and `compacting context (~N tokens
 before) for Xs` while Cake is compacting. Live progress stays in memory and

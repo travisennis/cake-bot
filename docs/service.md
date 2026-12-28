@@ -31,20 +31,58 @@ file, and `service start` loads and starts it again. `service uninstall` stops
 and removes the service file but leaves configuration, token, state, and logs
 in place.
 
-After upgrading the Homebrew formula, reinstall the service so the generated
-file is refreshed and the bridge restarts:
+## Upgrade
+
+Replace the installed binary, then reinstall the service. `service install`
+rewrites the service file for the new binary, restarts the bridge, and leaves
+`config.json`, `bot-token`, `env`, `state.json`, `attachments/`, and the log in
+place. Do not rerun `cake-bot setup` for an upgrade; it is for first-time setup
+and repair. State migrations run automatically at startup and back up an older
+state file first; see [recovery.md](recovery.md).
+
+Homebrew:
 
 ```sh
 brew upgrade travisennis/tap/cake-bot
 cake-bot service install
 ```
 
-For a source checkout:
+Install script (`${BIN_DIR:-$HOME/.local/bin}`):
 
 ```sh
-just install
-cake-bot service install
+curl -fsSL https://raw.githubusercontent.com/travisennis/homebrew-tap/master/install.sh |
+  sh -s -- cake-bot
+"${BIN_DIR:-$HOME/.local/bin}/cake-bot" service install
 ```
+
+Source checkout:
+
+```sh
+git pull --ff-only
+just install
+"$HOME/bin/cake-bot" service install
+```
+
+If more than one `cake-bot` is installed, run `service install` through the
+full path of the build you want the service to execute. On macOS it unloads and
+bootstraps the launchd job; on Linux it enables the unit and restarts it, so an
+already-running bridge switches to the new binary either way.
+
+A restart interrupts an active turn. After the bridge restarts, that task is
+reported once and retained as a failed task with **Try again**, and the lane
+stays usable; queued work resumes automatically. Upgrade while the bot is idle,
+or expect to retry an interrupted turn.
+
+To verify what is installed and what the service loaded:
+
+```sh
+cake-bot -version   # version of the binary on PATH
+cake-bot doctor     # configuration, token, env, state, and service readiness
+cake-bot logs       # startup line reports the loaded version
+```
+
+In Telegram, `/status` ends with the running bridge version. See
+[local-setup.md](local-setup.md#verify) for the full acceptance check.
 
 ## Sleep and logging
 

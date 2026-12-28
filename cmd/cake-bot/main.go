@@ -233,8 +233,9 @@ func runBridge() error {
 	runtime := runner.NewRuntime(binary, baseEnv, []string{bridge.AttachmentsDir(cfg.StatePath)})
 	runtime.MaxResident = cfg.Lanes.MaxResidentOwners
 	runtime.Logf = log.Printf
-	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runtime, EnvPath: envPath}
-	log.Printf("cake-bot ready; project %s", cfg.DefaultProject)
+	runningVersion := currentBuildVersion().Version
+	service := bridge.Bridge{Config: cfg, Store: store, Telegram: telegram.New(token), Runner: runtime, EnvPath: envPath, Version: runningVersion}
+	log.Printf("cake-bot %s ready; project %s", runningVersion, cfg.DefaultProject)
 	return service.Run(ctx)
 }
 

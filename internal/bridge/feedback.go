@@ -105,6 +105,7 @@ func (b *Bridge) showStatus(m *telegram.Message, d *state.Data, s *scheduler, to
 			text += "\n" + why
 		}
 	}
+	text += b.versionLine()
 	buttons := b.laneButtons(d, s, name)
 	if len(d.FailedReplies) > 0 {
 		buttons = append(buttons, []state.Button{{Text: "Resend failed replies", CallbackData: "resend-replies"}})

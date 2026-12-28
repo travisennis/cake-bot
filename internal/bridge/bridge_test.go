@@ -1399,6 +1399,21 @@ func TestNewTargetsOnlyItsLaneAndQueuesBehindPendingWork(t *testing.T) {
 	}
 }
 
+func TestStatusShowsBridgeVersion(t *testing.T) {
+	h := newHarnessConfigured(t, nil, "", nil, func(b *Bridge) {
+		b.Version = "v1.2.3"
+	})
+	h.tg.updates <- []telegram.Update{update(1, "/status")}
+	status := h.sentAll(t, "Current project: p", "cake-bot: v1.2.3")
+	if !strings.HasSuffix(status, "cake-bot: v1.2.3") {
+		t.Fatalf("status = %q, want version at the end", status)
+	}
+	h.stop(t)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+}
+
 func TestStatusShowsCurrentProjectFirstAndQueueIsAlias(t *testing.T) {
 	h := newHarnessProjects(t, []string{"a", "b", "c"}, nil, "", nil, nil)
 	h.tg.updates <- []telegram.Update{update(1, "/project a"), update(2, "a task")}
