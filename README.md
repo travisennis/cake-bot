@@ -128,7 +128,7 @@ Project aliases use letters, digits, `_`, or `-`; they must be unique ignoring c
 
 ## Context compaction
 
-Compaction is Cake's in-run responsibility. cake-bot never runs `cake-compact`, has no compaction settings, and never reads or writes Cake session files. Enable native compaction in Cake's settings (`[compaction] enabled = true`); it is off by default in Cake 0.2.0, the minimum Cake release with the native compaction lifecycle events. Adaptive scheduling needs a newer Cake build; opt out explicitly with `[compaction] enabled = false` in Cake's settings.
+Compaction is Cake's in-run responsibility. cake-bot never runs `cake-compact`, has no compaction settings, and never reads or writes Cake session files. Cake 0.4.0 enables adaptive native compaction by default for supported persisted sessions; Cake 0.2.0 is the minimum release with the native compaction lifecycle events. Set `[compaction] enabled = false` in Cake's settings to opt out explicitly; existing checkpoints remain restorable.
 
 Compaction runs inside the cake task: `/status` shows `compacting context` progress, and after a turn the bridge adds a short plain notice for committed or failed checkpoints without ever forwarding the generated summary. `/stop` interrupts the task and waits for Cake to close it; a no-op or failure never fails the turn. An older `config.json` with a top-level `"compaction"` object still loads: the bridge ignores the object with a warning on stderr and continues to use Cake's settings. See [docs/compaction.md](docs/compaction.md).
 

@@ -46,7 +46,7 @@ func TestRunCapturesNativeCompactionWithoutDeliveringSummary(t *testing.T) {
 	r := fake(t, `printf '%s\n' \
  '{"type":"task_start","session_id":"current"}' \
  '{"type":"compaction_start","task_id":"current","checkpoint_id":"cp-1","trigger":"threshold","estimated_before_tokens":90000}' \
- '{"type":"compaction","task_id":"current","checkpoint_id":"cp-1","summary":"compacted context"}' \
+ '{"type":"compaction","task_id":"current","checkpoint_id":"cp-1","retained":[{"type":"message"},{"type":"message"}],"summary":"compacted context"}' \
  '{"type":"message","role":"assistant","content":"after compaction"}' \
  '{"type":"task_complete","session_id":"current","subtype":"success","result":"after compaction"}'`)
 	var messages []string
@@ -67,7 +67,7 @@ func TestRunCapturesNativeCompactionWithoutDeliveringSummary(t *testing.T) {
 	if want := []string{"after compaction"}; !reflect.DeepEqual(messages, want) {
 		t.Fatalf("messages = %q, want %q", messages, want)
 	}
-	if len(got.Compactions) != 1 || got.Compactions[0].Status != "interrupted" || got.Compactions[0].BeforeTokens != 90000 || got.Compactions[0].Trigger != "threshold" {
+	if len(got.Compactions) != 1 || got.Compactions[0].Status != "interrupted" || got.Compactions[0].BeforeTokens != 90000 || got.Compactions[0].Trigger != "threshold" || got.Compactions[0].RetainedCount != 2 {
 		t.Fatalf("compactions = %+v", got.Compactions)
 	}
 	if len(progress) != 2 || !progress[0].Active || progress[1].Active || progress[1].Status != "interrupted" {

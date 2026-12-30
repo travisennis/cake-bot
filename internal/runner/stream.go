@@ -145,7 +145,8 @@ type wireFrame struct {
 	EstimatedInput        compactionEstimate  `json:"estimated_input"`
 	ContextWindow         uint32              `json:"context_window"`
 	RetiredCount          int                 `json:"retired_count"`
-	RetainedCount         int                 `json:"retained_count"`
+	RetainedCount         *int                `json:"retained_count"`
+	Retained              []json.RawMessage   `json:"retained"`
 	Basis                 string              `json:"basis"`
 	FailureClass          string              `json:"failure_class"`
 	ElapsedMS             uint64              `json:"elapsed_ms"`
@@ -188,6 +189,8 @@ type compactionState struct {
 	summaryUsage  *summaryUsageRecord
 	model         string
 	modelConfig   string
+	retainedCount int
+	retainedKnown bool
 }
 
 type streamState struct {
@@ -344,6 +347,10 @@ func (s *streamState) handleCompaction(f *wireFrame, now time.Time) error {
 			state.model = model
 			state.modelConfig = config
 		}
+		if f.Retained != nil {
+			state.retainedCount = len(f.Retained)
+			state.retainedKnown = true
+		}
 	case "compaction_end":
 		key := f.CheckpointID
 		state := s.compactions[key]
@@ -354,13 +361,17 @@ func (s *streamState) handleCompaction(f *wireFrame, now time.Time) error {
 			Trigger:       f.Trigger,
 			BeforeTokens:  f.EstimatedBeforeTokens,
 			AfterTokens:   f.EstimatedAfterTokens,
-			RetainedCount: f.RetainedCount,
 			RetiredCount:  f.RetiredCount,
 			Basis:         f.Basis,
 			Reason:        f.Reason,
 			FailureClass:  f.FailureClass,
 			SummaryTimeMS: f.SummaryTimeMS,
 			DurationMS:    f.ElapsedMS,
+		}
+		if f.RetainedCount != nil {
+			summary.RetainedCount = *f.RetainedCount
+		} else if state != nil && state.retainedKnown {
+			summary.RetainedCount = state.retainedCount
 		}
 		if state != nil {
 			if summary.Trigger == "" {
@@ -450,7 +461,7 @@ func (s *streamState) finish(now time.Time) error {
 			BeforeTokens:  state.beforeTokens,
 			AfterTokens:   state.afterTokens,
 			Basis:         state.basis,
-			RetainedCount: 0,
+			RetainedCount: state.retainedCount,
 			SummaryTimeMS: state.summaryTimeMS,
 			Model:         state.model,
 			ModelConfig:   state.modelConfig,

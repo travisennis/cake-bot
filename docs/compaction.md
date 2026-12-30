@@ -11,15 +11,16 @@ limit.
 
 - Native compaction requires Cake 0.2.0 or newer, which emits the
   `compaction_start`, `compaction`, and `compaction_end` lifecycle events on the
-  stream-json output. Native compaction is disabled by default in that release.
-- Adaptive compaction scheduling is in newer Cake builds; upgrade Cake for
-  threshold-based scheduling.
+  stream-json output. Native compaction was disabled by default in 0.2.0.
+- Cake 0.4.0 enables adaptive compaction by default for supported persisted
+  sessions, including soft and mid-task threshold scheduling. Upgrade older
+  Cake builds for adaptive scheduling and default-on behavior.
 - Cake builds without `cake serve` still work through one-shot fallback runs,
   and both paths decode the same compaction lifecycle records.
-- Configure compaction in Cake's settings: set `[compaction] enabled = true` to
-  turn it on, or `[compaction] enabled = false` to opt out explicitly. cake-bot
-  passes no compaction flags and never overrides Cake's model, profile, or
-  reasoning selection.
+- Configure compaction in Cake's settings. Current Cake enables it by default;
+  set `[compaction] enabled = false` to opt out explicitly while existing
+  checkpoints remain restorable. cake-bot passes no compaction flags and never
+  overrides Cake's model, profile, or reasoning selection.
 
 ## Behavior in the bridge
 

@@ -12,8 +12,9 @@ see [migration-cake-telegram.md](migration-cake-telegram.md).
   Cake keeps its normal model, tools, sandbox, project instructions, and skills;
   cake-bot does not override any of them.
 - A Telegram bot token from [@BotFather](https://core.telegram.org/bots).
-- Optional: Cake 0.2.0 or newer if you enable [native context compaction](compaction.md)
-  in Cake's settings.
+- Optional: Cake 0.2.0 or newer for [native context compaction](compaction.md)
+  lifecycle events. Cake 0.4.0 enables adaptive compaction by default for
+  supported persisted sessions; set `[compaction] enabled = false` to opt out.
 - Go only when building from source.
 
 Your computer must be awake and online to work. The installed macOS service
